@@ -1,4 +1,4 @@
-// Ver: 1 File: crate/dos/src/bat/runner/flow.rs
+// Ver: 2 File: crate/dos/src/bat/runner/flow.rs
 
 use std::thread;
 use std::time::Duration;
@@ -57,13 +57,27 @@ pub(crate) fn child_loop<'d>(
 pub(crate) fn wait_key<'d>(
     mut display: Option<&'d mut dyn Display>,
     pump: &mut PumpFn,
+    no_stdin_keys: bool,
 ) -> (Result<(), String>, Option<&'d mut dyn Display>) {
+    // Нет ни окна, ни stdin -> клавиш не будет никогда. Выходим сразу,
+    // с тем же сообщением, что и child_loop (Б117).
+    if display.is_none() && no_stdin_keys {
+        return (Err(NO_STDIN_MSG.to_string()), display);
+    }
+
     let mut kb = Keyboard::new();
     let result = loop {
+        // Окно закрыли во время ожидания — раньше это проверялось только
+        // ПОСЛЕ выхода из цикла, то есть недостижимо (Б116).
+        if display.as_deref().map(|d| !d.is_open()).unwrap_or(false) {
+            break Err("Окно эмулятора закрыто во время ожидания клавиши".into());
+        }
+
         if let Err(e) = pump(&mut kb) {
             break Err(e);
         }
-        // То же правило: borrow только на время вызова poll_keys.
+
+        // Borrow строго на время вызова poll_keys — как в child_loop.
         let keys: Vec<(u8, u8)> = match display.as_mut() {
             Some(d) => d.poll_keys(),
             None => Vec::new(),

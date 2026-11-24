@@ -1,4 +1,4 @@
-// Ver: 1 File: ./crate/dos/src/interrupts/dos/file_ops.rs
+// Ver: 3 File: ./crate/dos/src/interrupts/dos/file_ops.rs
 use crate::filesystem::DeviceKind;
 use crate::interrupts::bios::tty_write;
 use crate::system::DosSystem;
@@ -103,6 +103,14 @@ pub fn write_file(sys: &mut DosSystem) {
         buffer[i] = sys.read_u8(buffer_seg, buffer_off.wrapping_add(i as u16));
     }
 
+    if sys.filesystem.device_of(handle) == Some(DeviceKind::Con) {
+        for &b in &buffer {
+            tty_write(sys, b);
+        }
+        sys.cpu.registers.set_ax(buffer.len() as u16);
+        set_carry_flag(sys, false);
+        return;
+    }
     match sys.filesystem.write_file(handle, &buffer) {
         Ok(bytes_written) => {
             set_carry_flag(sys, false);

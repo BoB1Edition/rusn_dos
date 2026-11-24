@@ -1,4 +1,4 @@
-// Ver: 8 File: crate/dos/src/loader/exe_loader.rs
+// Ver: 5 File: crate/dos/src/loader/exe_loader.rs
 use crate::consts::{DOS_MEMORY_SIZE, MAX_MCB_SEGMENT, MCB_SIGNATURE_LAST, MCB_SIGNATURE_NON_LAST};
 use crate::ivt::init_ivt;
 use crate::loader::exe_header::MzHeader;
@@ -82,11 +82,23 @@ impl ExeLoader {
             crate::loader::psp::build_environment_block(&mut machine, PSP_SEGMENT, env);
 
         let header_size = self.header.e_cparhdr as usize * 16;
-        let code_data = &self.data[header_size..];
+        if header_size > self.data.len() {
+            return Err("EXE header larger than file".into());
+        }
+        let image_bytes = self.header.image_file_bytes();
+        if image_bytes < header_size || image_bytes > self.data.len() {
+            return Err("EXE image size inconsistent with file length".into());
+        }
+        let code_data = &self.data[header_size..image_bytes];
         let loaded_bytes = code_data.len();
         let bss_bytes = self.header.e_minep as usize * 16;
         let total_prog_bytes = loaded_bytes + bss_bytes;
-        let prog_paragraphs = ((total_prog_bytes + 15) / 16) as u16;
+        let prog_paragraphs_usize = (total_prog_bytes + 15) / 16;
+        let max_paragraphs = (MAX_MCB_SEGMENT - LOAD_SEGMENT) as usize;
+        if prog_paragraphs_usize > max_paragraphs {
+            return Err("Program too big to fit in conventional memory".into());
+        }
+        let prog_paragraphs = prog_paragraphs_usize as u16;
         let end_segment = LOAD_SEGMENT + prog_paragraphs;
 
         let mem_paragraphs = MAX_MCB_SEGMENT - PSP_SEGMENT;
@@ -129,19 +141,25 @@ impl ExeLoader {
         sys.dta_segment = PSP_SEGMENT;
         sys.dta_offset = 0x0080;
 
+        let has_free = end_segment < MAX_MCB_SEGMENT;
         let prog_mcb = MCB {
-            signature: MCB_SIGNATURE_NON_LAST,
+            signature: if has_free {
+                MCB_SIGNATURE_NON_LAST
+            } else {
+                MCB_SIGNATURE_LAST
+            },
             owner: PSP_SEGMENT,
             size: 0x10 + prog_paragraphs,
         };
         prog_mcb.write(&mut sys.machine, PSP_SEGMENT - 1);
-
-        let free_mcb = MCB {
-            signature: MCB_SIGNATURE_LAST,
-            owner: 0,
-            size: MAX_MCB_SEGMENT - end_segment - 1,
-        };
-        free_mcb.write(&mut sys.machine, end_segment);
+        if has_free {
+            let free_mcb = MCB {
+                signature: MCB_SIGNATURE_LAST,
+                owner: 0,
+                size: MAX_MCB_SEGMENT - end_segment - 1,
+            };
+            free_mcb.write(&mut sys.machine, end_segment);
+        }
 
         let mem_block_size = MAX_MCB_SEGMENT - PSP_SEGMENT;
         sys.write_phys_u16((PSP_SEGMENT as u32 * 16) + 0x02, mem_block_size);
@@ -161,7 +179,7 @@ impl ExeLoader {
         sys.cpu.registers.set_ss(ss);
         sys.cpu.registers.set_ip(ip);
         sys.cpu.registers.set_sp(sp);
-
+        crate::loader::init_program_flags(&mut sys.cpu);
         stack::push16(&mut sys.cpu, &mut sys.machine, 0x0000);
         stack::push16(&mut sys.cpu, &mut sys.machine, PSP_SEGMENT);
 
@@ -229,19 +247,30 @@ pub fn load_in_place(
         return Err(0x0B);
     }
 
-    let code_data = &data[header_size..];
+    let e_cblp = u16::from_le_bytes([data[2], data[3]]) as usize;
+    let e_cp = u16::from_le_bytes([data[4], data[5]]) as usize;
+    let image_bytes = if e_cp == 0 {
+        0
+    } else {
+        e_cp * 512 - if e_cblp != 0 { 512 - e_cblp } else { 0 }
+    };
+    if image_bytes < header_size || image_bytes > data.len() {
+        return Err(0x0B);
+    }
+    let code_data = &data[header_size..image_bytes];
 
     let bss_bytes = (u16::from_le_bytes([data[10], data[11]]) as usize) * 16;
     let total_prog_bytes = code_data.len() + bss_bytes;
-    let prog_paragraphs = ((total_prog_bytes + 15) / 16) as u16;
+    let prog_par = (total_prog_bytes + 15) / 16;
+    if prog_par > MAX_MCB_SEGMENT as usize {
+        return Err(0x08);
+    }
+    let prog_paragraphs = prog_par as u16;
     let required_paragraphs = 0x10 + prog_paragraphs;
 
-    let psp_segment = crate::mcb::allocate(
-        &mut sys.machine,
-        sys.first_mcb_segment,
-        required_paragraphs,
-    )
-    .ok_or(0x08)?;
+    let psp_segment =
+        crate::mcb::allocate(&mut sys.machine, sys.first_mcb_segment, required_paragraphs)
+            .ok_or(0x08)?;
 
     let load_segment = psp_segment + 0x10;
 

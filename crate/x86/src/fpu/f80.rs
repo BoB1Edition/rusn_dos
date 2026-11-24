@@ -1,4 +1,4 @@
-// Ver: 3 File: crate/x86/src/fpu/f80.rs
+// Ver: 1 File: crate/x86/src/fpu/f80.rs
 
 use bus::Machine;
 

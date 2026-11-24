@@ -8,7 +8,6 @@ use bus::Machine;
 
 use crate::system::DosSystem;
 
-/// Маршрутизация внутренних векторов прерываний на обработчики.
 pub fn dispatch(sys: &mut DosSystem, vector: u8) {
     match vector {
         0x08 => bios::handle_int08(sys),
@@ -26,18 +25,23 @@ pub fn dispatch(sys: &mut DosSystem, vector: u8) {
             sys.exit_code = 0;
             sys.program_terminated = true;
             sys.cpu.halted = true;
-        },
+        }
         0x21 => dos::handle_int21(sys),
         0x2F => dos::handle_int2f(sys),
         0x67 => ems::handle_int67(sys),
         _ => {
-            log::error!(
-                "Unhandled internal interrupt INT {:02X} at CS:IP={:04X}:{:04X}",
-                vector,
-                sys.cpu.registers.cs(),
-                sys.cpu.registers.ip()
+            let mut report = x86::stop::build(
+                &sys.cpu,
+                emu_diag::StopKind::Interrupt,
+                format!("INT {vector:02X}h has no native handler"),
             );
-            sys.cpu.halted = true;
+            report.dos = Some(emu_diag::DosSnap {
+                ah: sys.cpu.registers.ah(),
+                al: sys.cpu.registers.al(),
+                psp: sys.process_manager.current_psp,
+                exit_code: sys.exit_code,
+            });
+            x86::stop::finish(&mut sys.cpu, report);
         }
     }
 }

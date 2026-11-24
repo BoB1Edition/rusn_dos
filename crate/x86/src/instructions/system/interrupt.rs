@@ -1,16 +1,14 @@
-// Ver: 1 File: crate/x86/src/instructions/system/interrupt.rs
+// Ver: 2 File: crate/x86/src/instructions/system/interrupt.rs
 
 use crate::cpu::X86Cpu;
 use crate::flags;
 use bus::Machine;
 
-/// INT imm8: вызов программного прерывания с младшими 16 битами вектора.
 pub fn int(cpu: &mut X86Cpu, machine: &mut dyn Machine) {
     let vector = cpu.fetch_u8(machine);
     software_interrupt(cpu, machine, vector);
 }
 
-/// Общая обработка программного прерывания: диспетчер машины либо IVT.
 pub fn software_interrupt(cpu: &mut X86Cpu, machine: &mut dyn Machine, vector: u8) {
     if machine.handle_software_interrupt(vector) {
         cpu.pending_interrupt = Some(vector);
@@ -34,6 +32,24 @@ pub fn software_interrupt(cpu: &mut X86Cpu, machine: &mut dyn Machine, vector: u
 
     cpu.registers.set_cs(handler_cs);
     cpu.registers.set_ip(handler_ip);
+}
+
+pub fn fault(cpu: &mut X86Cpu, machine: &mut dyn Machine, vector: u8) {
+    let resume_cs = cpu.registers.cs();
+    let resume_eip = cpu.registers.eip();
+
+    cpu.registers.set_cs(cpu.instruction_start_cs);
+    cpu.registers.set_eip(cpu.instruction_start_ip);
+
+    software_interrupt(cpu, machine, vector);
+
+    if cpu.pending_interrupt.is_some() {
+        // Нативный обработчик выполняется атомарно и кадр не кладёт:
+        // он должен продолжить со следующей инструкции, а не зациклиться.
+        // Восстанавливаем оба регистра — CS тоже, для симметрии.
+        cpu.registers.set_cs(resume_cs);
+        cpu.registers.set_eip(resume_eip);
+    }
 }
 
 pub fn int3(cpu: &mut X86Cpu, machine: &mut dyn Machine) {

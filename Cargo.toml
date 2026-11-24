@@ -1,15 +1,17 @@
+# Ver: 2 File: ./Cargo.toml
+
 [package]
 name = "rusn_dos"
 version = "0.1.0"
 edition = "2024"
 
 [dependencies]
-clap = { version = "4.6.7", features = ["env", "derive"] }
+clap = { version = "4.6.9", features = ["env", "derive"] }
 env_logger = "0.11.11"
-log = { version = "0.4.34", features = ["std"] }
+log = { version = "0.4.35", features = ["std"] }
 serde = { version = "1.0.229", features = ["derive", "serde_derive"] }
 serde_json = "1.0.154"
-toml = "1.1.8+spec-1.1.0"
+toml = "1.2.1+spec-1.1.0"
 bus = { path = "crate/bus" }
 x86 = { path = "crate/x86" }
 dos = { path = "crate/dos" }
@@ -23,3 +25,14 @@ members = [
     'crate/*',
 ]
 resolver = "3"
+
+[profile.dev]
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 2
+
+[profile.release]
+lto = "fat"
+codegen-units = 1
+panic = "unwind"   

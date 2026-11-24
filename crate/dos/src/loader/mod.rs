@@ -183,7 +183,36 @@ pub fn push_child_return(sys: &mut DosSystem, psp_segment: u16) {
 }
 
 pub fn finalize_child_context(sys: &mut DosSystem, psp_segment: u16) {
+    init_program_flags(&mut sys.cpu);
     finalize_mcb_owner(sys, psp_segment);
     setup_child_segments(sys, psp_segment);
     push_child_return(sys, psp_segment);
+}
+
+pub(crate) fn init_program_flags(cpu: &mut X86Cpu) {
+    cpu.registers.set_flags(x86::flags::IF | 0x0002);
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn program_entry_enables_interrupts() {
+        let mut cpu = x86::cpu::X86Cpu::new();
+        assert!(!x86::flags::test_if(cpu.registers.flags()), "до инициализации IF=0");
+        super::init_program_flags(&mut cpu);
+        assert!(x86::flags::test_if(cpu.registers.flags()), "Б73: IF должен быть 1");
+        assert!(!x86::flags::test_df(cpu.registers.flags()));
+        assert!(!x86::flags::test_flag(cpu.registers.flags(), x86::flags::TF));
+    }
+
+    #[test]
+    fn program_entry_flags_are_deterministic() {
+        let mut cpu = x86::cpu::X86Cpu::new();
+        cpu.registers.set_flags(
+            x86::flags::CF | x86::flags::ZF | x86::flags::SF
+                | x86::flags::DF | x86::flags::TF | 0x02,
+        );
+        super::init_program_flags(&mut cpu);
+        assert_eq!(cpu.registers.flags(), x86::flags::IF | 0x02);
+    }
 }

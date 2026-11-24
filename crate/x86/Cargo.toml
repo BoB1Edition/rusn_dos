@@ -1,3 +1,5 @@
+# Ver: 2 File: ./crate/x86/Cargo.toml
+
 [package]
 name = "x86"
 version = "0.1.0"
@@ -5,4 +7,5 @@ edition = "2024"
 
 [dependencies]
 bus = { version = "0.1.0", path = "../bus" }
+emu_diag = { version = "0.1.0", path = "../emu_diag" }
 log = { version = "0.4.33", features = ["std"] }

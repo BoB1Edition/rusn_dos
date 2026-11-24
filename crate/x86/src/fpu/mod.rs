@@ -1,4 +1,4 @@
-// Ver: 7 File: crate/x86/src/fpu/mod.rs
+// Ver: 1 File: crate/x86/src/fpu/mod.rs
 //! x87 FPU: программная эмуляция 80-битного расширенного формата.
 
 pub mod f80;

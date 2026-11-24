@@ -1,4 +1,4 @@
-// Ver: 1 File: ./crate/x86/src/instructions/shift.rs
+// Ver: 2 File: ./crate/x86/src/instructions/shift.rs
 use crate::cpu::X86Cpu;
 use crate::flags;
 use crate::modrm::ModRm;
@@ -6,51 +6,52 @@ use bus::Machine;
 
 pub fn shift8(cpu: &mut X86Cpu, machine: &mut dyn Machine, count_src: Count) {
     let modrm = ModRm::from_byte(cpu.fetch_u8(machine));
-    let count = count_of(cpu, machine, count_src);
-    let (value, addr) = if modrm.is_register_mode() {
-        (cpu.read_reg8(modrm.rm_field), None)
+    let addr = if modrm.is_register_mode() {
+        None
     } else {
-        let addr = modrm.resolve_address(cpu, machine, cpu.prefixes.has_address_size);
-        (machine.read_mem_u8(addr), Some(addr))
+        Some(modrm.resolve_address(cpu, machine, cpu.prefixes.has_address_size))
+    };
+    let count = count_of(cpu, machine, count_src);
+    let value = match addr {
+        Some(a) => machine.read_mem_u8(a),
+        None => cpu.read_reg8(modrm.rm_field),
     };
     let (result, new_flags) = rotate8(modrm.reg_field, value, count, cpu.registers.flags());
-    if let Some(addr) = addr {
-        machine.write_mem_u8(addr, result);
-    } else {
-        cpu.write_reg8(modrm.rm_field, result);
+    match addr {
+        Some(a) => machine.write_mem_u8(a, result),
+        None => cpu.write_reg8(modrm.rm_field, result),
     }
     cpu.registers.set_flags(new_flags);
 }
 
 pub fn shift_wide(cpu: &mut X86Cpu, machine: &mut dyn Machine, count_src: Count) {
     let modrm = ModRm::from_byte(cpu.fetch_u8(machine));
+    let addr = if modrm.is_register_mode() {
+        None
+    } else {
+        Some(modrm.resolve_address(cpu, machine, cpu.prefixes.has_address_size))
+    };
     let count = count_of(cpu, machine, count_src);
     if cpu.prefixes.has_operand_size {
-        let (value, addr) = if modrm.is_register_mode() {
-            (cpu.read_reg32(modrm.rm_field), None)
-        } else {
-            let addr = modrm.resolve_address(cpu, machine, cpu.prefixes.has_address_size);
-            (machine.read_mem_u32(addr), Some(addr))
+        let value = match addr {
+            Some(a) => machine.read_mem_u32(a),
+            None => cpu.read_reg32(modrm.rm_field),
         };
         let (result, new_flags) = rotate32(modrm.reg_field, value, count, cpu.registers.flags());
-        if let Some(addr) = addr {
-            machine.write_mem_u32(addr, result);
-        } else {
-            cpu.write_reg32(modrm.rm_field, result);
+        match addr {
+            Some(a) => machine.write_mem_u32(a, result),
+            None => cpu.write_reg32(modrm.rm_field, result),
         }
         cpu.registers.set_flags(new_flags);
     } else {
-        let (value, addr) = if modrm.is_register_mode() {
-            (cpu.read_reg16(modrm.rm_field), None)
-        } else {
-            let addr = modrm.resolve_address(cpu, machine, cpu.prefixes.has_address_size);
-            (machine.read_mem_u16(addr), Some(addr))
+        let value = match addr {
+            Some(a) => machine.read_mem_u16(a),
+            None => cpu.read_reg16(modrm.rm_field),
         };
         let (result, new_flags) = rotate16(modrm.reg_field, value, count, cpu.registers.flags());
-        if let Some(addr) = addr {
-            machine.write_mem_u16(addr, result);
-        } else {
-            cpu.write_reg16(modrm.rm_field, result);
+        match addr {
+            Some(a) => machine.write_mem_u16(a, result),
+            None => cpu.write_reg16(modrm.rm_field, result),
         }
         cpu.registers.set_flags(new_flags);
     }
@@ -111,7 +112,10 @@ fn rotate16(op: u8, value: u16, count: u8, flags_in: u16) -> (u16, u16) {
         _ => (value as u32, false, false),
     };
     let result = result as u16;
-    (result, flags::compute_flags_u16(flags_in, result, cf, of, false, is_rotate))
+    (
+        result,
+        flags::compute_flags_u16(flags_in, result, cf, of, false, is_rotate),
+    )
 }
 
 fn rotate32(op: u8, value: u32, count: u8, flags_in: u16) -> (u32, u16) {
@@ -131,7 +135,10 @@ fn rotate32(op: u8, value: u32, count: u8, flags_in: u16) -> (u32, u16) {
         7 => sar(value, count, 32),
         _ => (value, false, false),
     };
-    (result, flags::compute_flags_u32(flags_in, result, cf, of, false, is_rotate))
+    (
+        result,
+        flags::compute_flags_u32(flags_in, result, cf, of, false, is_rotate),
+    )
 }
 
 fn rol(value: u32, count: u8, width: u32) -> (u32, bool, bool) {
@@ -259,4 +266,73 @@ fn sar(value: u32, count: u8, width: u32) -> (u32, bool, bool) {
     }
     let of = false;
     (result, cf, of)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bus::{Cpu, Motherboard};
+    use crate::flags;
+
+    const CODE_SEG: u16 = 0x0100; // phys 0x1000
+    const DATA_SEG: u16 = 0x2000; // phys 0x20000
+
+    fn setup(bytes: &[u8]) -> (X86Cpu, Motherboard) {
+        let mut cpu = X86Cpu::new();
+        let mut mb = Motherboard::new(0x40000);
+        cpu.registers.set_cs(CODE_SEG);
+        cpu.registers.set_ip(0);
+        cpu.registers.set_ds(DATA_SEG);
+        for (i, &b) in bytes.iter().enumerate() {
+            mb.write_mem_u8(0x1000 + i as u32, b);
+        }
+        (cpu, mb)
+    }
+
+    #[test]
+    fn shl_byte_disp8_imm8_order() {
+        let (mut cpu, mut mb) = setup(&[0xC0, 0x60, 0x04, 0x02]);
+        cpu.registers.set_bx(0x0020);
+        cpu.registers.set_si(0x0002);
+        let addr = (DATA_SEG as u32) * 16 + 0x26; // bx+si+disp8
+        mb.write_mem_u8(addr, 0x40);
+        cpu.step(&mut mb);
+        assert_eq!(mb.read_mem_u8(addr), 0x00, "0x40 << 2 = 0x100 -> 0x00");
+        assert!(flags::test_cf(cpu.registers.flags()), "вынесенный бит -> CF=1");
+        assert!(flags::test_zf(cpu.registers.flags()));
+        assert_eq!(cpu.registers.ip(), 4, "opcode+modrm+disp8+imm8");
+        assert!(!cpu.halted);
+    }
+
+    #[test]
+    fn shr_word_disp16_imm8_order() {
+        let (mut cpu, mut mb) = setup(&[0xC1, 0x2E, 0x34, 0x12, 0x03]);
+        let addr = (DATA_SEG as u32) * 16 + 0x1234;
+        mb.write_mem_u16(addr, 0x008C);
+        cpu.step(&mut mb);
+        assert_eq!(mb.read_mem_u16(addr), 0x0011);
+        assert!(flags::test_cf(cpu.registers.flags()), "бит 2 исходного = 1");
+        assert_eq!(cpu.registers.ip(), 5);
+    }
+
+    #[test]
+    fn shr_dword_disp16_imm8_order() {
+        let (mut cpu, mut mb) = setup(&[0x66, 0xC1, 0x2E, 0x34, 0x12, 0x03]);
+        let addr = (DATA_SEG as u32) * 16 + 0x1234;
+        mb.write_mem_u32(addr, 0x0000_008C);
+        cpu.step(&mut mb);
+        assert_eq!(mb.read_mem_u32(addr), 0x0000_0011);
+        assert!(flags::test_cf(cpu.registers.flags()));
+        assert_eq!(cpu.registers.ip(), 6);
+    }
+
+    #[test]
+    fn shl_al_imm8_register_form() {
+        let (mut cpu, mut mb) = setup(&[0xC0, 0xE0, 0x02]);
+        cpu.registers.set_al(0x40);
+        cpu.step(&mut mb);
+        assert_eq!(cpu.registers.al(), 0x00);
+        assert!(flags::test_cf(cpu.registers.flags()));
+        assert_eq!(cpu.registers.ip(), 3);
+    }
 }

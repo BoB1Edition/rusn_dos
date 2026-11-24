@@ -1,9 +1,6 @@
 // Ver: 1 File: crate/bus/src/peripherals/pit.rs
 use crate::Peripheral;
 
-/// Эмуляция программируемого интервального таймера 8253/8254.
-/// Три канала: 0 — системный таймер (IRQ0), 1 — refresh (заглушка),
-/// 2 — PC speaker (заглушка). Порты данных 0x40–0x42, управление 0x43.
 #[derive(Debug)]
 pub struct Pit {
     pub clock_ticks: u64,

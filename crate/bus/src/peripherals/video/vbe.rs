@@ -1,3 +1,5 @@
+// Ver: 1 File: ./crate/bus/src/peripherals/video/vbe.rs
+
 use super::{VideoMemory, VbeMode, VideoMode};
 
 impl VideoMemory {

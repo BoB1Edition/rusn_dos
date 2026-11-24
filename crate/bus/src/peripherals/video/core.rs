@@ -1,3 +1,4 @@
+// Ver: 1 File: ./crate/bus/src/peripherals/video/core.rs
 use std::cell::Cell;
 
 use super::dac::{ac_defaults, default_dac_palette};

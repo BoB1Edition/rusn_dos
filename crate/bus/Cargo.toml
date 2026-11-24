@@ -1,3 +1,5 @@
+# Ver: 1 File: ./crate/bus/Cargo.toml
+
 [package]
 name = "bus"
 version = "0.1.0"

@@ -12,3 +12,6 @@ memory_stage*
 run.log
 log
 testvga.asm
+qwendocs/*
+.kilo/plans/*
+*.log

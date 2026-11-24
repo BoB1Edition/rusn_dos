@@ -1,4 +1,4 @@
-// Ver: 5 File: crate/dos/src/system.rs
+// Ver: 1 File: crate/dos/src/system.rs
 
 use bus::peripherals::video::{VideoMode, letterbox43, scale_into_rect};
 use bus::{Cpu, Display, Machine, Motherboard};

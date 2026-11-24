@@ -1,4 +1,4 @@
-// Ver: 18 File: crate/x86/src/fpu/esc.rs
+// Ver: 2 File: crate/x86/src/fpu/esc.rs
 use crate::cpu::X86Cpu;
 use crate::fpu::{F80, arith, control, convert};
 use crate::modrm::ModRm;
@@ -63,37 +63,14 @@ pub fn execute_esc(cpu: &mut X86Cpu, machine: &mut dyn Machine, opcode: u8) {
 }
 
 fn not_impl(cpu: &mut X86Cpu, opcode: u8, modrm: &ModRm) {
-    let bytes = &cpu.instruction_bytes;
-    let bytes_hex = bytes
-        .iter()
-        .map(|b| format!("{:02X}", b))
-        .collect::<Vec<_>>()
-        .join(" ");
-
-    log::error!(
-        "=== FPU INSTRUCTION NOT IMPLEMENTED ===\n\
-        Opcode: {:02X} | Full Bytes: [ {} ]\n\
-        ModRM: mod={} reg={} rm={} (is_reg_mode={})\n\
-        Location: CS:IP = {:04X}:{:04X}\n\
-        FPU State: TOP={} | Status={:04X} | Control={:04X}\n\
-        ST(0)={:} | ST(1)={:} | ST(2)={:}\n\
-        =======================================",
-        opcode,
-        bytes_hex,
-        modrm.mod_field,
-        modrm.reg_field,
-        modrm.rm_field,
-        modrm.is_register_mode(),
-        cpu.instruction_start_cs,
-        cpu.instruction_start_ip,
-        cpu.fpu.top(),
-        cpu.fpu.status,
-        cpu.fpu.control,
-        cpu.fpu.st(0).hex(),
-        cpu.fpu.st(1).hex(),
-        cpu.fpu.st(2).hex()
+    crate::stop::halt_modrm(
+        cpu,
+        emu_diag::StopKind::FpuEsc,
+        format!("x87 {opcode:02X}h /{} ({})",
+            modrm.reg_field,
+            if modrm.is_register_mode() { "reg" } else { "mem" }),
+        modrm,
     );
-    cpu.halted = true;
 }
 
 fn dispatch_d8(cpu: &mut X86Cpu, machine: &mut dyn Machine, modrm: &ModRm, addr: Option<u32>) {

@@ -1,6 +1,6 @@
-use std::collections::HashMap;
+// Ver: 1 File: ./crate/emu_config/src/lib.rs
 
-// Ver: 2 File: ./crate/emu_config/src/lib.rs
+use std::collections::HashMap;
 use serde::{Deserialize, Serialize};
 
 // ============================================================

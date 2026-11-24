@@ -1,4 +1,4 @@
-// Ver: 2 File: crate/bus/src/peripheral.rs
+// Ver: 1 File: crate/bus/src/peripheral.rs
 
 pub trait Peripheral {
     fn port_read(&mut self, _port: u16) -> u8 {

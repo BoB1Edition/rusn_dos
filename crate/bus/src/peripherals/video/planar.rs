@@ -1,3 +1,5 @@
+// Ver: 1 File: ./crate/bus/src/peripherals/video/planar.rs
+
 use crate::peripherals::fonts_vga8x16::VGA_FONT_8X16;
 
 use super::VideoMemory;

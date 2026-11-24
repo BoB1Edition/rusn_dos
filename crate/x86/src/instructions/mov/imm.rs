@@ -1,4 +1,4 @@
-// Ver: 1 File: ./crate/x86/src/instructions/mov/imm.rs
+// Ver: 2 File: ./crate/x86/src/instructions/mov/imm.rs
 use crate::cpu::X86Cpu;
 use crate::modrm::ModRm;
 use bus::Machine;
@@ -14,7 +14,16 @@ pub fn mov_rm16_sreg(cpu: &mut X86Cpu, machine: &mut dyn Machine) {
         3 => cpu.registers.ds(),
         4 => cpu.registers.fs(),
         5 => cpu.registers.gs(),
-        _ => unreachable!(),
+        _ => {
+            // 8C /6 и /7 — неопределённые кодировки. На железе #UD.
+            // До появления fault()-инфраструктуры (T0.3) — единый stop-report.
+            crate::stop::halt(
+                cpu,
+                emu_diag::StopKind::InvalidEncoding,
+                format!("8C /{}: invalid segment register field", modrm.reg_field),
+            );
+            return;
+        }
     };
     if modrm.is_register_mode() {
         cpu.write_reg16(modrm.rm_field, sreg_value);

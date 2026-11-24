@@ -1,4 +1,4 @@
-// Ver: 1 File: ./crate/x86/src/instructions/control.rs
+// Ver: 3 File: ./crate/x86/src/instructions/control.rs
 use crate::cpu::X86Cpu;
 use crate::flags;
 use crate::instructions::stack;
@@ -291,14 +291,14 @@ pub fn bound(cpu: &mut X86Cpu, machine: &mut dyn Machine) {
         let lower = machine.read_mem_u32(addr) as i32;
         let upper = machine.read_mem_u32(addr.wrapping_add(4)) as i32;
         if index < lower || index > upper {
-            crate::instructions::system::software_interrupt(cpu, machine, 5);
+            crate::instructions::system::fault(cpu, machine, 5);
         }
     } else {
         let index = cpu.read_reg16(modrm.reg_field) as i16;
         let lower = machine.read_mem_u16(addr) as i16;
         let upper = machine.read_mem_u16(addr.wrapping_add(2)) as i16;
         if index < lower || index > upper {
-            crate::instructions::system::software_interrupt(cpu, machine, 5);
+            crate::instructions::system::fault(cpu, machine, 5);
         }
     }
 }

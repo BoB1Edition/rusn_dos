@@ -74,6 +74,7 @@
 │   │       │   ├── mod.rs
 │   │       │   └── psp.rs
 │   │       ├── mcb.rs
+│   │       ├── process.rs
 │   │       └── system.rs
 │   ├── dreamcast
 │   │   ├── Cargo.toml
@@ -113,6 +114,14 @@
 │       │   ├── cpu.rs
 │       │   ├── executor.rs
 │       │   ├── flags.rs
+│       │   ├── fpu
+│       │   │   ├── arith.rs
+│       │   │   ├── control.rs
+│       │   │   ├── convert.rs
+│       │   │   ├── esc.rs
+│       │   │   ├── f80.rs
+│       │   │   ├── mod.rs
+│       │   │   └── state.rs
 │       │   ├── instructions
 │       │   │   ├── alu
 │       │   │   │   ├── bcd.rs
@@ -157,6 +166,7 @@
 │           ├── stack_test.rs
 │           ├── string_test.rs
 │           └── system_test.rs
+├── docs
 ├── shufled.py
 ├── src
 │   ├── app.rs
@@ -174,6 +184,7 @@
 │   ├── tasm_test4.asm
 │   ├── tasm_work.asm
 │   ├── tasm_work2.asm
+│   ├── test_fpu.asm
 │   ├── test1.asm
 │   ├── test2.asm
 │   ├── test3.asm
@@ -184,4 +195,7 @@
 │   ├── testvga.asm
 │   ├── ttasm.asm
 │   └── working.asm
+├── test.sh
 └── tree.tree
+
+42 directories, 157 files

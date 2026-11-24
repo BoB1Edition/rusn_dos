@@ -201,7 +201,7 @@ impl super::Runner {
             shell_print(rest);
         }
         let disp = display.take();
-        let (res, disp) = wait_key(disp, pump);
+        let (res, disp) = wait_key(disp, pump, self.cfg.no_stdin_keys);
         *display = disp;
         res
     }

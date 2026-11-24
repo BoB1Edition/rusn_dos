@@ -1,11 +1,8 @@
-// Ver: 2 File: crate/x86/src/fpu/convert.rs
-//! Конверсии между F80 и целыми / двоичными float форматами.
+// Ver: 1 File: crate/x86/src/fpu/convert.rs
 
 use super::arith::{ExceptionFlags, RoundingMode};
 use super::f80::{EXP_BIAS, EXP_MAX, F80, F80Class};
 
-/// Нормализованное конечное число:
-/// value = mant * 2^(exp - 63), где bit 63 в mant == 1.
 #[derive(Clone, Copy, Debug)]
 struct Norm {
     sign: bool,
@@ -13,8 +10,6 @@ struct Norm {
     mant: u64,
 }
 
-/// Нормализует конечное F80.
-/// Возвращает None для нуля, NaN и Infinity.
 fn normalize(f: &F80) -> Option<Norm> {
     match f.classify() {
         F80Class::Zero
@@ -39,9 +34,6 @@ fn normalize(f: &F80) -> Option<Norm> {
             let lz = mant0.leading_zeros() as i32;
             let mant = mant0 << lz;
 
-            // value = mant0 * 2^(raw_exp - 63)
-            //       = (mant0 << lz) * 2^(raw_exp - lz - 63)
-            // Значит exp = raw_exp - lz.
             let exp = raw_exp - lz;
 
             Some(Norm {
@@ -53,8 +45,6 @@ fn normalize(f: &F80) -> Option<Norm> {
     }
 }
 
-/// Сдвиг вправо с возвратом guard/round/sticky.
-/// Возвращает (quotient, guard, round, sticky, any_lost).
 fn round_shift(x: u128, shift: u32) -> (u128, bool, bool, bool, bool) {
     if shift == 0 {
         return (x, false, false, false, false);
@@ -104,9 +94,6 @@ fn should_increment(
     }
 }
 
-// ---------------------------------------------------------------------------
-// Целые -> F80
-// ---------------------------------------------------------------------------
 
 fn from_u64_mag(sign: bool, mag: u64) -> F80 {
     if mag == 0 {
@@ -116,9 +103,6 @@ fn from_u64_mag(sign: bool, mag: u64) -> F80 {
     let lz = mag.leading_zeros() as i32;
     let mant = mag << lz;
 
-    // value = mag = mant * 2^(-lz)
-    // F80: value = mant * 2^(exp - 63)
-    // exp - 63 = -lz => exp = 63 - lz
     let exp = 63 - lz;
     let biased = EXP_BIAS as i32 + exp;
 
@@ -155,12 +139,8 @@ pub fn from_i64(v: i64) -> F80 {
     from_u64_mag(sign, mag)
 }
 
-// ---------------------------------------------------------------------------
-// F80 -> целые
-// ---------------------------------------------------------------------------
 
 fn indefinite_int(bits: u32) -> i64 {
-    // Integer indefinite: минимальное отрицательное значение данного размера.
     let min_val = 1i128 << (bits - 1);
     (-(min_val)) as i64
 }
@@ -174,12 +154,10 @@ fn to_int_generic(f: F80, bits: u32, rm: RoundingMode) -> (i64, ExceptionFlags) 
 
     match normalize(&f) {
         None => {
-            // Ноль -> 0.
             if f.classify() == F80Class::Zero {
                 return (0, flags);
             }
 
-            // NaN / Infinity -> invalid.
             flags.invalid = true;
             (indefinite_int(bits), flags)
         }
@@ -243,11 +221,6 @@ pub fn to_i64(f: F80, rm: RoundingMode) -> (i64, ExceptionFlags) {
     to_int_generic(f, 64, rm)
 }
 
-// ---------------------------------------------------------------------------
-// f32/f64 -> F80
-// ---------------------------------------------------------------------------
-
-/// value = sig * 2^exp2, sig != 0, sig помещается в u64.
 fn from_sig_exp2(sign: bool, sig: u64, exp2: i32) -> F80 {
     if sig == 0 {
         return F80::zero(sign);
@@ -256,10 +229,6 @@ fn from_sig_exp2(sign: bool, sig: u64, exp2: i32) -> F80 {
     let lz = sig.leading_zeros() as i32;
     let mant = sig << lz;
 
-    // value = sig * 2^exp2
-    //       = mant * 2^(exp2 - lz)
-    // F80: value = mant * 2^(exp - 63)
-    // exp - 63 = exp2 - lz => exp = exp2 - lz + 63
     let exp = exp2 - lz + 63;
     let biased = EXP_BIAS as i32 + exp;
 
@@ -275,7 +244,6 @@ pub fn from_f32_bits(bits: u32) -> F80 {
         if frac == 0 {
             return F80::zero(sign);
         }
-        // Subnormal: value = frac * 2^-149
         return from_sig_exp2(sign, frac, -149);
     }
 
@@ -284,14 +252,12 @@ pub fn from_f32_bits(bits: u32) -> F80 {
             return F80::infinity(sign);
         }
 
-        // NaN.
         let quiet = (frac >> 22) & 1 != 0;
         let payload = frac & 0x003F_FFFF;
         let f80_frac = if quiet { 1u64 << 62 } else { 0 } | ((payload as u64) << 40);
         return F80::from_parts(sign, EXP_MAX, (1u64 << 63) | f80_frac);
     }
 
-    // Normal: value = (2^23 + frac) * 2^(exp - 127 - 23)
     let sig = (1u64 << 23) | frac;
     let exp2 = exp - 127 - 23;
     from_sig_exp2(sign, sig, exp2)
@@ -306,7 +272,6 @@ pub fn from_f64_bits(bits: u64) -> F80 {
         if frac == 0 {
             return F80::zero(sign);
         }
-        // Subnormal: value = frac * 2^-1074
         return from_sig_exp2(sign, frac, -1074);
     }
 
@@ -315,14 +280,12 @@ pub fn from_f64_bits(bits: u64) -> F80 {
             return F80::infinity(sign);
         }
 
-        // NaN.
         let quiet = (frac >> 51) & 1 != 0;
         let payload = frac & 0x0007_FFFF_FFFF_FFFF;
         let f80_frac = if quiet { 1u64 << 62 } else { 0 } | (payload << 11);
         return F80::from_parts(sign, EXP_MAX, (1u64 << 63) | f80_frac);
     }
 
-    // Normal: value = (2^52 + frac) * 2^(exp - 1023 - 52)
     let sig = (1u64 << 52) | frac;
     let exp2 = exp - 1023 - 52;
     from_sig_exp2(sign, sig, exp2)
@@ -337,10 +300,6 @@ pub fn from_f32(v: f32) -> F80 {
 pub fn from_f64(v: f64) -> F80 {
     from_f64_bits(v.to_bits())
 }
-
-// ---------------------------------------------------------------------------
-// F80 -> f32/f64
-// ---------------------------------------------------------------------------
 
 fn overflow_to_binary(
     sign: bool,
@@ -385,7 +344,6 @@ fn nan_to_binary(f: &F80, exp_bits: u32, frac_bits: u32, flags: &mut ExceptionFl
     let quiet_bit = 1u64 << (frac_bits - 1);
     let payload_bits = frac_bits - 1;
 
-    // F80 fraction: bit 62 = quiet, bits 61..0 = payload.
     let src_payload = f.fraction();
     let shift = 62 - payload_bits;
     let mut payload = (src_payload >> shift) & ((1u64 << payload_bits) - 1);
@@ -437,7 +395,6 @@ fn to_binary_generic(
     let n = match normalize(&f) {
         Some(n) => n,
         None => {
-            // Должно быть недостижимо, но на всякий случай вернём ноль.
             return (((f.sign() as u64) << sign_shift), flags);
         }
     };
@@ -450,10 +407,9 @@ fn to_binary_generic(
         return (bits, flags);
     }
 
-    let normal_shift = 63 - frac_bits; // 64 - (frac_bits + 1)
+    let normal_shift = 63 - frac_bits;
 
     if n.exp < emin {
-        // Subnormal target.
         let extra = (emin - n.exp) as u32;
         let shift = normal_shift as u32 + extra;
 
@@ -463,7 +419,6 @@ fn to_binary_generic(
         let inexact = any_lost;
 
         if sig >= min_normal_sig {
-            // Округление подняло до минимального нормального.
             if inexact {
                 flags.precision = true;
             }
@@ -484,7 +439,6 @@ fn to_binary_generic(
         return (bits, flags);
     }
 
-    // Normal target.
     let shift = normal_shift as u32;
     let (q, guard, round, sticky, any_lost) = round_shift(n.mant as u128, shift);
     let inc = should_increment(q, guard, round, sticky, any_lost, n.sign, rm);
@@ -536,28 +490,12 @@ pub fn to_f32(f: F80, rm: RoundingMode) -> (f32, ExceptionFlags) {
     (f32::from_bits(bits), flags)
 }
 
-// ---------------------------------------------------------------------------
-// Packed BCD (FBLD / FBSTP)
-// ---------------------------------------------------------------------------
-
-/// Количество десятичных цифр в 18-разрядном packed BCD.
 pub const BCD_DIGITS: usize = 18;
 
-/// 10^18 — граница диапазона packed BCD.
 const BCD_LIMIT: u128 = 1_000_000_000_000_000_000;
 
-/// Все 1s — значение приёмника FBSTP при ошибке/переполнении.
 const BCD_ALL_ONES: [u8; 10] = [0xFF; 10];
 
-/// FBLD m80: 10-байтный packed BCD -> F80.
-///
-/// Формат (little-endian, 18 десятичных цифр):
-/// - байты 0..7: по две цифры, младшая цифра в младшем ниббле;
-/// - байт 8: цифра 17 в младшем ниббле, цифра 18 в старшем;
-/// - байт 9: бит 7 — знак (1 = отрицательное), биты 6..0 игнорируются.
-///
-/// Любая цифра > 9 -> invalid operation (#IA).
-/// Результат всегда точный: 10^18 - 1 < 2^64, мантисса F80 — 64 бита.
 pub fn from_bcd(bytes: &[u8; 10]) -> (F80, ExceptionFlags) {
     let mut flags = ExceptionFlags::default();
     let sign = bytes[9] & 0x80 != 0;
@@ -578,9 +516,6 @@ pub fn from_bcd(bytes: &[u8; 10]) -> (F80, ExceptionFlags) {
     }
 
     if invalid {
-        // Спецификация: #IA, значение в приёмнике не определено.
-        // Декодируем «как есть» (нибблы 10..15 считаются своими весами),
-        // чтобы поведение было детерминированным.
         flags.invalid = true;
         log::warn!("FBLD: invalid packed BCD digit, bytes={:02X?}", bytes);
     }
@@ -589,15 +524,9 @@ pub fn from_bcd(bytes: &[u8; 10]) -> (F80, ExceptionFlags) {
         return (F80::zero(sign), flags);
     }
 
-    // mag < 10^18 для валидных данных; даже с нибблами до 15
-    // максимум ~1.67e18 < 2^64, так что сужение безопасно.
     (from_u64_mag(sign, mag as u64), flags)
 }
 
-/// FBSTP m80: F80 -> 10-байтный packed BCD.
-///
-/// Всегда уссекает к нулю, независимо от режима округления.
-/// NaN / Infinity / |value| >= 10^18 -> #IA и приёмник из всех 1s.
 pub fn to_bcd(f: F80) -> ([u8; 10], ExceptionFlags) {
     let mut flags = ExceptionFlags::default();
 

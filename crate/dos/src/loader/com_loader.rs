@@ -1,4 +1,4 @@
-// Ver: 8 File: crate/dos/src/loader/com_loader.rs
+// Ver: 3 File: crate/dos/src/loader/com_loader.rs
 use bus::{Machine, Motherboard};
 use emu_config::{EnvironmentConfig, MachineConfig};
 
@@ -34,7 +34,7 @@ impl ComLoader {
             crate::loader::psp::build_environment_block(&mut machine, PSP_SEGMENT, env);
 
         let code_base = (PSP_SEGMENT as u32 * 16 + CODE_OFFSET as u32) as usize;
-        if code_base + self.data.len() > machine.memory.len() {
+        if self.data.len() + 0x100 > 0x10000 {
             return Err("COM file too large (>64KB)".into());
         }
         for (i, &byte) in self.data.iter().enumerate() {
@@ -82,6 +82,7 @@ impl ComLoader {
         sys.cpu.registers.set_fs(PSP_SEGMENT);
         sys.cpu.registers.set_gs(PSP_SEGMENT);
         sys.cpu.registers.set_sp(STACK_TOP);
+        crate::loader::init_program_flags(&mut sys.cpu);
 
         log::info!(
             "Loaded .COM file: CS:IP={:04X}:{:04X}, SS:SP={:04X}:{:04X}, DS={:04X}",

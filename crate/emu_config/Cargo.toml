@@ -1,3 +1,5 @@
+# Ver: 1 File: ./crate/emu_config/Cargo.toml
+
 [package]
 name = "emu_config"
 version = "0.1.0"

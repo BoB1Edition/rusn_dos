@@ -1,8 +1,9 @@
-// Ver: 1 File: ./crate/x86/src/cpu.rs
+// Ver: 3 File: ./crate/x86/src/cpu.rs
 use crate::fpu::FpuState;
 use crate::tracer::{FileTracer, Tracer};
 use crate::{registers::Registers, tracer::NullTracer};
 use bus::{Cpu, Machine};
+use emu_diag::StopReport;
 
 #[derive(Debug, Default)]
 pub struct PrefixState {
@@ -34,6 +35,7 @@ pub struct X86Cpu {
     pub cr0: u32,
     pub fpu: FpuState,
     pub tracer: Box<dyn Tracer>,
+    pub stop: Option<StopReport>,
     pub(crate) instruction_bytes: Vec<u8>,
     pub(crate) instruction_start_ip: u32,
     pub(crate) instruction_start_cs: u16,
@@ -55,13 +57,14 @@ impl X86Cpu {
             halted: false,
             inhibit_interrupts: false,
             pending_interrupt: None,
-            gdtr_limit: 0,
+            gdtr_limit: 0xFFFF,
             gdtr_base: 0,
-            idtr_limit: 0,
+            idtr_limit: 0xFFFF,
             idtr_base: 0,
             cr0: 0,
             fpu: FpuState::new(),
             tracer: Box::new(NullTracer),
+            stop: None,
             instruction_bytes: Vec::with_capacity(16),
             instruction_start_ip: 0,
             instruction_start_cs: 0,

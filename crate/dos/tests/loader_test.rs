@@ -1,0 +1,117 @@
+// Ver: 1 File: crate/dos/tests/loader_test.rs
+use dos::loader::{com_loader::ComLoader, exe_loader::ExeLoader};
+use emu_config::{EnvironmentConfig, MachineConfig};
+
+fn tmp(tag: &str) -> std::path::PathBuf {
+    let p = std::env::temp_dir().join(format!("rusn_dos_load_{}_{}.bin", tag, std::process::id()));
+    p
+}
+
+/// Синтетический MZ: заголовок 512 Б (e_cparhdr=32), релокаций нет.
+fn mz(e_cp: u16, e_cblp: u16, e_minep: u16, file_len: usize) -> Vec<u8> {
+    let mut v = vec![0u8; file_len.max(64)];
+    v[0..2].copy_from_slice(&0x5A4Du16.to_le_bytes());
+    v[2..4].copy_from_slice(&e_cblp.to_le_bytes());
+    v[4..6].copy_from_slice(&e_cp.to_le_bytes());
+    v[8..10].copy_from_slice(&32u16.to_le_bytes());
+    v[10..12].copy_from_slice(&e_minep.to_le_bytes());
+    v[16..18].copy_from_slice(&0x0100u16.to_le_bytes()); // SP
+    v[24..26].copy_from_slice(&0x0040u16.to_le_bytes()); // offset таблицы релокаций
+    v
+}
+
+fn write(tag: &str, bytes: &[u8]) -> std::path::PathBuf {
+    let p = tmp(tag);
+    std::fs::write(&p, bytes).unwrap();
+    p
+}
+
+/// Б74: грузится образ из заголовка, а не «весь файл минус заголовок».
+#[test]
+fn exe_loads_image_from_header() {
+    let p = write("ok", &mz(10, 0, 0, 5120));
+    let mut l = ExeLoader::from_file(&p).unwrap();
+    let sys = l
+        .exec(
+            true,
+            &MachineConfig::default(),
+            &EnvironmentConfig::default(),
+            vec![],
+        )
+        .expect("load ok");
+    assert_eq!(sys.cpu.registers.cs(), 0x1000);
+    assert!(
+        x86::flags::test_if(sys.cpu.registers.flags()),
+        "Б73: IF=1 на входе"
+    );
+    let _ = std::fs::remove_file(&p);
+}
+
+/// Б213: заголовок заявляет больше, чем есть в файле → ошибка формата.
+#[test]
+fn exe_truncated_image_is_rejected() {
+    let p = write("trunc", &mz(10, 0, 0, 4000)); // заявлено 5120, в файле 4000
+    let mut l = ExeLoader::from_file(&p).unwrap();
+    assert!(
+        l.exec(
+            true,
+            &MachineConfig::default(),
+            &EnvironmentConfig::default(),
+            vec![]
+        )
+        .is_err()
+    );
+    let _ = std::fs::remove_file(&p);
+}
+
+/// Б215: образ+BSS больше конвенциональной памяти → ошибка, а не паника/порча VGA.
+#[test]
+fn exe_too_big_for_conventional_memory_is_rejected() {
+    let p = write("big", &mz(10, 0, 0xFFFF, 5120)); // BSS ≈ 1 МБ
+    let mut l = ExeLoader::from_file(&p).unwrap();
+    assert!(
+        l.exec(
+            true,
+            &MachineConfig::default(),
+            &EnvironmentConfig::default(),
+            vec![]
+        )
+        .is_err()
+    );
+    let _ = std::fs::remove_file(&p);
+}
+
+/// Б77: COM больше 64 КБ отклоняется.
+#[test]
+fn com_over_64kb_is_rejected() {
+    let p = write("com_big", &vec![0x90u8; 0x10000]);
+    let l = ComLoader::from_file(&p).unwrap();
+    assert!(
+        l.exec(
+            true,
+            &MachineConfig::default(),
+            &EnvironmentConfig::default(),
+            vec![]
+        )
+        .is_err()
+    );
+    let _ = std::fs::remove_file(&p);
+}
+
+/// Б77: максимальный легальный COM (0xFF00) грузится.
+#[test]
+fn com_max_size_loads() {
+    let p = write("com_max", &vec![0x90u8; 0xFF00]);
+    let l = ComLoader::from_file(&p).unwrap();
+    let sys = l
+        .exec(
+            true,
+            &MachineConfig::default(),
+            &EnvironmentConfig::default(),
+            vec![],
+        )
+        .expect("max COM must load");
+    assert_eq!(sys.cpu.registers.ip(), 0x0100);
+    assert_eq!(sys.cpu.registers.sp(), 0xFFFE);
+    let _ = std::fs::remove_file(&p);
+}

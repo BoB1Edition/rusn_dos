@@ -1,4 +1,4 @@
-// Ver: 4 File: crate/x86/src/fpu/arith.rs
+// Ver: 1 File: crate/x86/src/fpu/arith.rs
 
 use super::f80::{EXP_BIAS, EXP_MAX, F80, F80Class};
 

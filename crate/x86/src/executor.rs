@@ -1,4 +1,4 @@
-// Ver: 1 File: ./crate/x86/src/executor.rs
+// Ver: 2 File: ./crate/x86/src/executor.rs
 use crate::cpu::X86Cpu;
 use crate::instructions::{alu, bit, control, exchange, group, mov, shift, stack, system};
 use bus::Machine;
@@ -401,24 +401,12 @@ pub fn execute_0f(cpu: &mut X86Cpu, machine: &mut dyn Machine, opcode: u8) {
         0xBB => bit::btc(cpu, machine),
         0xBE => system::movsx_b6(cpu, machine),
         0xBF => system::movsx_bf(cpu, machine),
-        _ => {
-            log::error!(
-                "Unsupported 0F opcode {:#04X} at CS:IP = {:04X}:{:04X}",
-                opcode,
-                cpu.registers.cs(),
-                cpu.registers.ip().wrapping_sub(2)
-            );
-            cpu.halted = true;
-        }
+        _ => crate::stop::halt(cpu, emu_diag::StopKind::Opcode0F,
+                format!("0F {opcode:02X}h not implemented")),
     }
 }
 
 fn halt_unknown(cpu: &mut X86Cpu, opcode: u8) {
-    log::error!(
-        "Unsupported opcode {:#04X} at CS:IP = {:04X}:{:04X}",
-        opcode,
-        cpu.registers.cs(),
-        cpu.registers.ip().wrapping_sub(1)
-    );
-    cpu.halted = true;
+    crate::stop::halt(cpu, emu_diag::StopKind::Opcode,
+        format!("opcode {opcode:02X}h not implemented"));
 }

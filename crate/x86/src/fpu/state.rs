@@ -1,4 +1,4 @@
-// Ver: 3 File: crate/x86/src/fpu/state.rs
+// Ver: 1 File: crate/x86/src/fpu/state.rs
 
 use super::arith::{ExceptionFlags, RoundingMode};
 use super::f80::{F80, F80Class};
