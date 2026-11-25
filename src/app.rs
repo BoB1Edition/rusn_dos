@@ -1,4 +1,4 @@
-// Ver: 4 File: ./src/app.rs
+// Ver: 5 File: ./src/app.rs
 use bus::Display;
 use bus::peripherals::keyboard::Keyboard;
 use config::{self, Config, File};
@@ -80,8 +80,8 @@ impl App {
         let (mut drive, mut dir) = self
             .determine_program_drive_and_dir(program)
             .unwrap_or(('C', String::new()));
-        let (wd, wdir) = self.parse_workdir(workdir);
-        if !wdir.is_empty() && wdir != "." {
+        let (wd, wdir, explicit) = self.parse_workdir(workdir);
+        if explicit || (!wdir.is_empty() && wdir != ".") {
             drive = wd;
             dir = wdir;
         }
@@ -221,16 +221,18 @@ impl App {
             let driver_path = PathBuf::from(&driver_cfg.path);
             let canonical_driver = match driver_path.canonicalize() {
                 Ok(p) => p,
-                Err(_) => continue, // было .ok()? — рвало всю функцию
+                Err(_) => continue,
             };
             if canonical_program.starts_with(&canonical_driver) {
                 let rel_path = canonical_program.strip_prefix(&canonical_driver).ok()?;
                 let parent = rel_path.parent()?;
-                let dos_path = parent
-                    .to_str()?
-                    .replace('/', "\\")
-                    .trim_matches(|c| c == '\\' || c == '/')
-                    .to_string();
+                let dos_path = match parent.to_str() {
+                    Some(s) => s,
+                    None => continue,
+                }
+                .replace('/', "\\")
+                .trim_matches(|c| c == '\\' || c == '/')
+                .to_string();
                 let drive_letter = driver_cfg
                     .letter
                     .chars()
@@ -278,24 +280,21 @@ impl App {
         }
     }
 
-    fn parse_workdir(&self, workdir: &Path) -> (char, String) {
-        let dos_workdir_raw = workdir.to_string_lossy().replace('/', "\\");
-        if dos_workdir_raw.len() >= 2 && dos_workdir_raw.chars().nth(1) == Some(':') {
-            let d = dos_workdir_raw.chars().next().unwrap().to_ascii_uppercase();
-            let path = dos_workdir_raw[2..]
-                .trim_matches(|c| c == '\\' || c == '/')
-                .to_string();
-            (d, path)
+    fn parse_workdir(&self, workdir: &Path) -> (char, String, bool) {
+        let raw = workdir.to_string_lossy().replace('/', "\\");
+        let b = raw.as_bytes();
+        if b.len() >= 2 && b[1] == b':' && b[0].is_ascii_alphabetic() {
+            let d = (b[0] as char).to_ascii_uppercase();
+            let path = raw[2..].trim_matches(['\\', '/']).to_string();
+            (d, path, true)
         } else {
             let drive = self
                 .drivers
                 .first()
-                .map(|d| d.letter.chars().next().unwrap_or('C'))
+                .and_then(|d| d.letter.chars().next())
                 .unwrap_or('C');
-            let path = dos_workdir_raw
-                .trim_matches(|c| c == '\\' || c == '/')
-                .to_string();
-            (drive, path)
+            let path = raw.trim_matches(['\\', '/']).to_string();
+            (drive, path, false)
         }
     }
 
@@ -382,8 +381,8 @@ impl App {
         ds.filesystem
             .set_search_path_from_env(self.environment.get("PATH").unwrap_or(""));
         self.setup_program_directory(&mut ds, &program)?;
-        let (target_drive, dos_path) = self.parse_workdir(&workdir);
-        if !dos_path.is_empty() && dos_path != "." {
+        let (target_drive, dos_path, explicit) = self.parse_workdir(&workdir);
+        if explicit || (!dos_path.is_empty() && dos_path != ".") {
             let _ = ds.filesystem.set_current_directory(target_drive, &dos_path);
         }
         let _raw = if !no_stdin_keys {
@@ -492,8 +491,8 @@ impl App {
         ds.filesystem
             .set_search_path_from_env(self.environment.get("PATH").unwrap_or(""));
         self.setup_program_directory(&mut ds, &program)?;
-        let (target_drive, dos_path) = self.parse_workdir(&workdir);
-        if !dos_path.is_empty() && dos_path != "." {
+        let (target_drive, dos_path, explicit) = self.parse_workdir(&workdir);
+        if explicit || (!dos_path.is_empty() && dos_path != ".") {
             let _ = ds.filesystem.set_current_directory(target_drive, &dos_path);
         }
         while !ds.cpu.halted && !ds.program_terminated {
@@ -506,5 +505,25 @@ impl App {
             log::info!("Program exited with code: {}", ds.exit_code);
         }
         Ok(ds.exit_code)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn workdir_drive_root_is_explicit() {
+        let app = App::default();
+        assert_eq!(app.parse_workdir(Path::new("C:\\")), ('C', String::new(), true));
+        assert_eq!(app.parse_workdir(Path::new("c:/")), ('C', String::new(), true));
+    }
+
+    #[test]
+    fn workdir_host_relative_is_not_explicit() {
+        let app = App::default();
+        let (_, dir, explicit) = app.parse_workdir(Path::new("./"));
+        assert!(!explicit);
+        assert_eq!(dir, ".");
     }
 }

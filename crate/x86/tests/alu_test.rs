@@ -1,18 +1,12 @@
-// Ver: 1 File: crate/x86/tests/alu_test.rs
+// Ver: 2 File: crate/x86/tests/alu_test.rs
 use bus::{Cpu, Machine, Motherboard};
 use x86::cpu::X86Cpu;
 use x86::flags;
 
+mod common;
+
 fn cpu_at(bytes: &[u8]) -> (X86Cpu, Motherboard) {
-    let mut board = Motherboard::new(1024 * 1024);
-    for (i, b) in bytes.iter().enumerate() {
-        board.write_mem_u8(i as u32, *b);
-    }
-    let mut cpu = X86Cpu::new();
-    cpu.registers.set_cs(0);
-    cpu.registers.set_ip(0);
-    cpu.registers.set_ds(0);
-    (cpu, board)
+    common::boot(bytes)
 }
 
 fn step(cpu: &mut X86Cpu, board: &mut Motherboard) {

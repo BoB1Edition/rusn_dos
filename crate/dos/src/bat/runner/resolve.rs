@@ -1,4 +1,4 @@
-// Ver: 4 File: crate/dos/src/bat/runner/resolve.rs
+// Ver: 5 File: crate/dos/src/bat/runner/resolve.rs
 
 use std::path::PathBuf;
 
@@ -38,19 +38,21 @@ impl super::Runner {
                     Some(p) => p,
                     None => continue, // было rel.parent()?
                 };
-                let dos = parent
-                    .to_str()?
-                    .replace('/', "\\")
-                    .trim_matches(['\\', '/'])
-                    .to_string();
+                let dos = match parent.to_str() {
+                    Some(s) => s,
+                    None => continue,
+                }
+                .replace('/', "\\")
+                .trim_matches(['\\', '/'])
+                .to_string();
                 return Some((d.letter, dos));
             }
         }
         None
     }
 
-        pub(crate) fn resolve_command(&self, token: &str) -> Option<(PathBuf, bool)> {
-        use crate::filesystem::path::{split, walk, LastComponent};
+    pub(crate) fn resolve_command(&self, token: &str) -> Option<(PathBuf, bool)> {
+        use crate::filesystem::path::{LastComponent, split, walk};
         let clean = token.trim_matches('"');
         if clean.is_empty() {
             return None;
@@ -107,11 +109,15 @@ impl super::Runner {
                 None => continue,
             };
             let base_refs: Vec<&str> = base.iter().map(|s| s.as_str()).collect();
-            let host_dir =
-                match walk(&driver.root_path, &base_refs, dir_comps, LastComponent::MustExist) {
-                    Ok(h) => h,
-                    Err(_) => continue,
-                };
+            let host_dir = match walk(
+                &driver.root_path,
+                &base_refs,
+                dir_comps,
+                LastComponent::MustExist,
+            ) {
+                Ok(h) => h,
+                Err(_) => continue,
+            };
             for n in &names {
                 if let Some(path) = find_ci(&host_dir, n) {
                     let is_bat = path

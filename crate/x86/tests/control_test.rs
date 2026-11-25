@@ -3,17 +3,10 @@ use bus::{Cpu, Machine, Motherboard};
 use x86::cpu::X86Cpu;
 use x86::flags;
 
+mod common;
+
 fn boot(bytes: &[u8]) -> (X86Cpu, Motherboard) {
-    let mut board = Motherboard::new(64 * 1024);
-    for (i, b) in bytes.iter().enumerate() {
-        board.write_mem_u8(i as u32, *b);
-    }
-    let mut cpu = X86Cpu::new();
-    cpu.registers.set_cs(0);
-    cpu.registers.set_ss(0);
-    cpu.registers.set_sp(0x1000);
-    cpu.registers.set_ip(0);
-    (cpu, board)
+    common::boot(bytes)
 }
 
 #[test]
