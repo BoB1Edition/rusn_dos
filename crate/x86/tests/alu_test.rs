@@ -1,4 +1,4 @@
-// Ver: 2 File: crate/x86/tests/alu_test.rs
+// Ver: 5 File: crate/x86/tests/alu_test.rs
 use bus::{Cpu, Machine, Motherboard};
 use x86::cpu::X86Cpu;
 use x86::flags;
@@ -318,7 +318,23 @@ fn daa_and_das() {
 
 #[test]
 fn unknown_opcode_halts() {
-    let (mut cpu, mut board) = cpu_at(&[0x0F, 0x00]);
+    let (mut cpu, mut board) = cpu_at(&[0x0F, 0x0A]);
     step(&mut cpu, &mut board);
     assert!(cpu.is_halted());
+}
+
+#[test]
+#[ignore = "NOT-FIXED Б203 / T2.2.2: DAS при AL=9A,AF=0 должен дать AL=34,CF=1"]
+fn das_9a_without_af_should_correct_high_digit() {
+    let (mut cpu, mut board) = cpu_at(&[0x2F, 0xF4]); // DAS
+    cpu.registers.set_al(0x9A);
+    cpu.registers.set_flags(0x02); // AF=0, CF=0
+
+    step(&mut cpu, &mut board);
+
+    assert_eq!(cpu.registers.al(), 0x34);
+    assert!(flags::test_cf(cpu.registers.flags()));
+    assert!(flags::test_af(cpu.registers.flags()));
+    assert!(!flags::test_zf(cpu.registers.flags()));
+    assert!(!flags::test_sf(cpu.registers.flags()));
 }

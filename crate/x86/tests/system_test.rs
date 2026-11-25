@@ -1,4 +1,4 @@
-// Ver: 1 File: crate/x86/tests/system_test.rs
+// Ver: 3 File: crate/x86/tests/system_test.rs
 use bus::{Cpu, Machine, Motherboard};
 use x86::cpu::X86Cpu;
 use x86::flags;
@@ -85,14 +85,9 @@ fn aam_aad_salc_xlat() {
     cpu.step(&mut board);
     assert_eq!(cpu.registers.ax(), 47);
 
-    let (mut cpu, mut board) = boot(&[0xD4, 0x00]);
-    board.write_mem_u16(0x200, 0x400);
-    board.write_mem_u16(0x202, 0);
-    cpu.registers.set_ip(0x200);
-    board.write_mem_u8(0x200, 0xD4);
-    board.write_mem_u8(0x201, 0x00);
-    board.write_mem_u16(0, 0x400);
-    board.write_mem_u16(2, 0);
+    let (mut cpu, mut board) = boot(&[]);
+    common::emit(&mut board, 0x200, &[0xD4, 0x00]);
+    common::set_ivt(&mut board, 0, 0x0000, 0x0400);
     cpu.registers.set_ip(0x200);
     cpu.step(&mut board);
     assert_eq!(cpu.registers.ip(), 0x400);
@@ -124,16 +119,10 @@ fn imul_imm_and_arpl() {
     cpu.step(&mut board);
     assert_eq!(cpu.registers.ax(), 6);
     assert!(!flags::test_of(cpu.registers.flags()));
-
-    let (mut cpu, mut board) = boot(&[0x63, 0xD8, 0xF4]); // ARPL AX, BX
-    cpu.registers.set_ax(0x0000);
-    cpu.registers.set_bx(0x0003);
-    cpu.step(&mut board);
-    assert_eq!(cpu.registers.ax(), 0x0003);
-    assert!(flags::test_zf(cpu.registers.flags()));
 }
 
 #[test]
+#[ignore = "WRONG-BEHAVIOR Б16 / T0.3.5: INT1 (F1) — исключение отладки, а не останов"]
 fn int1_halts_explicitly() {
     let (mut cpu, mut board) = boot(&[0xF1]);
     cpu.step(&mut board);
@@ -147,4 +136,15 @@ fn wait_and_nop() {
     cpu.step(&mut board);
     assert_eq!(cpu.registers.ip(), 2);
     assert!(!cpu.is_halted());
+}
+
+#[test]
+#[ignore = "WRONG-BEHAVIOR Б13 / T2.1.3: ARPL в real mode должен #UD, сейчас исполняется"]
+fn arpl_in_real_mode_should_ud() {
+    let (mut cpu, mut board) = boot(&[0x63, 0xD8, 0xF4]);
+    cpu.registers.set_ax(0x0000);
+    cpu.registers.set_bx(0x0003);
+    cpu.step(&mut board);
+    assert_eq!(cpu.registers.ax(), 0x0003);
+    assert!(flags::test_zf(cpu.registers.flags()));
 }

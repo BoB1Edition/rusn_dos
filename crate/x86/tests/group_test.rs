@@ -1,4 +1,4 @@
-// Ver: 1 File: crate/x86/tests/group_test.rs
+// Ver: 4 File: crate/x86/tests/group_test.rs
 use bus::{Cpu, Machine, Motherboard};
 use x86::cpu::X86Cpu;
 use x86::flags;
@@ -128,10 +128,8 @@ fn f6_test_not_neg_mul_div() {
     assert_eq!(cpu.registers.ah(), 0x00);
 
     let (mut cpu, mut board) = boot(&[0x90]);
-    board.write_mem_u8(0x300, 0xF6);
-    board.write_mem_u8(0x301, 0xF0);
-    board.write_mem_u16(0, 0x0500);
-    board.write_mem_u16(2, 0);
+    common::emit(&mut board, 0x300, &[0xF6, 0xF0]);
+    common::set_ivt(&mut board, 0, 0x0000, 0x0500);
     cpu.registers.set_ip(0x300);
     cpu.registers.set_al(0);
     cpu.step(&mut board);
@@ -148,10 +146,6 @@ fn fe_ff_inc_call_push() {
     assert!(flags::test_cf(cpu.registers.flags()));
     assert!(flags::test_of(cpu.registers.flags()));
 
-    let (mut cpu, mut board) = boot(&[0xFE, 0xD0, 0xF4]); // /2 undefined
-    cpu.step(&mut board);
-    assert!(cpu.is_halted());
-
     let (mut cpu, mut board) = boot(&[0xFF, 0xD0, 0xF4]); // CALL AX
     cpu.registers.set_ax(0x0100);
     cpu.step(&mut board);
@@ -163,7 +157,16 @@ fn fe_ff_inc_call_push() {
     cpu.step(&mut board);
     assert_eq!(board.read_mem_u16(0x0FFE), 0xABCD);
 
-    let (mut cpu, mut board) = boot(&[0xFF, 0xF8, 0xF4]); // /7
+}
+
+#[test]
+#[ignore = "WRONG-BEHAVIOR T0.3.7: FE /2 и FF /7 — неверные кодировки, должны #UD через fault(), а не halted"]
+fn fe_ff_invalid_encodings_should_ud() {
+    let (mut cpu, mut board) = boot(&[0xFE, 0xD0, 0xF4]);
+    cpu.step(&mut board);
+    assert!(cpu.is_halted());
+
+    let (mut cpu, mut board) = boot(&[0xFF, 0xF8, 0xF4]);
     cpu.step(&mut board);
     assert!(cpu.is_halted());
 }

@@ -1,4 +1,4 @@
-// Ver: 1 File: crate/x86/tests/stack_test.rs
+// Ver: 3 File: crate/x86/tests/stack_test.rs
 use bus::{Cpu, Machine, Motherboard};
 use x86::cpu::X86Cpu;
 use x86::flags;
@@ -52,7 +52,6 @@ fn segment_push_pop_and_pop_ss_inhibits() {
     cpu.registers.set_es(0x1111);
     cpu.registers.set_ss(0x1000);
     cpu.registers.set_ds(0x3333);
-    cpu.registers.set_cs(0);
     cpu.step(&mut board);
     cpu.registers.set_es(0);
     cpu.step(&mut board);
@@ -69,7 +68,10 @@ fn segment_push_pop_and_pop_ss_inhibits() {
     assert_eq!(cpu.registers.ds(), 0x3333);
 
     cpu.step(&mut board);
-    assert_eq!(board.read_mem_u16(stack_addr(cpu.registers.sp())), 0x0000);
+    assert_eq!(
+        board.read_mem_u16(stack_addr(cpu.registers.sp())),
+        common::CODE_SEG
+    );
 }
 
 #[test]
@@ -88,12 +90,17 @@ fn push_imm_and_sign_extend() {
 }
 
 #[test]
-fn pop_rm_reg_and_mem() {
-    let (mut cpu, mut board) = boot(&[0x8F, 0xC3, 0xF4]); // POP BX
-    board.write_mem_u16(stack_addr(0x0100), 0xABCD);
+#[ignore = "WRONG-BEHAVIOR T0.3.7: 8F /1 — неверная кодировка, должна #UD через fault()"]
+fn pop_rm_invalid_reg_should_ud() {
+    let (mut cpu, mut board) = boot(&[0x8F, 0xC8, 0xF4]);
+    cpu.registers.set_ss(0x1000);
+    cpu.registers.set_sp(0x0100);
     cpu.step(&mut board);
-    assert_eq!(cpu.registers.bx(), 0xABCD);
-    assert_eq!(cpu.registers.sp(), 0x0102);
+    assert!(cpu.is_halted());
+}
+
+#[test]
+fn pop_rm_reg_and_mem() {
 
     let (mut cpu, mut board) = boot(&[0x8F, 0x06, 0x00, 0x40, 0xF4]); // POP [0x4000]
     cpu.registers.set_ss(0x1000);

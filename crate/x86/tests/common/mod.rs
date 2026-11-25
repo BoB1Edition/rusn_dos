@@ -1,3 +1,5 @@
+// Ver: 1 File: crate/x86/tests/common/mod.rs
+
 #![allow(dead_code)]
 //! Общая обвязка интеграционных тестов x86.
 //!

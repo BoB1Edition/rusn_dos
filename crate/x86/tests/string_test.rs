@@ -1,4 +1,4 @@
-// Ver: 1 File: crate/x86/tests/string_test.rs
+// Ver: 3 File: crate/x86/tests/string_test.rs
 use bus::{Cpu, Machine, Motherboard};
 use x86::cpu::X86Cpu;
 use x86::flags;
@@ -27,7 +27,7 @@ fn movsb_and_rep_and_df() {
     cpu.registers.set_si(0x200);
     cpu.registers.set_di(0x400);
     cpu.registers.set_cx(4);
-    cpu.step(&mut board);
+    common::run(&mut cpu, &mut board, 32);
     assert_eq!(cpu.registers.cx(), 0);
     assert_eq!(board.read_mem_u8(0x403), 0x13);
     assert_eq!(cpu.registers.si(), 0x204);
@@ -57,7 +57,7 @@ fn movsd_and_stos_lods() {
     cpu.registers.set_al(0xAB);
     cpu.registers.set_di(0x500);
     cpu.registers.set_cx(3);
-    cpu.step(&mut board);
+    common::run(&mut cpu, &mut board, 32);
     assert_eq!(board.read_mem_u8(0x500), 0xAB);
     assert_eq!(board.read_mem_u8(0x502), 0xAB);
     assert_eq!(cpu.registers.di(), 0x503);
@@ -83,7 +83,7 @@ fn cmps_repe_and_repne() {
     cpu.registers.set_si(0x1000);
     cpu.registers.set_di(0x2000);
     cpu.registers.set_cx(3);
-    cpu.step(&mut board);
+    common::run(&mut cpu, &mut board, 32);
     assert_eq!(cpu.registers.cx(), 0);
     assert!(!flags::test_zf(cpu.registers.flags()));
     assert_eq!(cpu.registers.si(), 0x1003);
@@ -95,7 +95,7 @@ fn cmps_repe_and_repne() {
     cpu.registers.set_al(0x42);
     cpu.registers.set_di(0x300);
     cpu.registers.set_cx(3);
-    cpu.step(&mut board);
+    common::run(&mut cpu, &mut board, 32);
     assert!(flags::test_zf(cpu.registers.flags()));
     assert_eq!(cpu.registers.cx(), 0);
     assert_eq!(cpu.registers.di(), 0x303);

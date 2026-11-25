@@ -1,6 +1,8 @@
-// Ver: 1 File: crate/dos/tests/loader_test.rs
-use dos::loader::{com_loader::ComLoader, exe_loader::ExeLoader};
+// Ver: 3 File: crate/dos/tests/loader_test.rs
+use dos::{loader::{com_loader::ComLoader, exe_loader::ExeLoader}};
 use emu_config::{EnvironmentConfig, MachineConfig};
+use dos::consts::{MAX_MCB_SEGMENT, MCB_SIGNATURE_LAST};
+use dos::mcb::{self, MCB};
 
 fn tmp(tag: &str) -> std::path::PathBuf {
     let p = std::env::temp_dir().join(format!("rusn_dos_load_{}_{}.bin", tag, std::process::id()));
@@ -113,5 +115,30 @@ fn com_max_size_loads() {
         .expect("max COM must load");
     assert_eq!(sys.cpu.registers.ip(), 0x0100);
     assert_eq!(sys.cpu.registers.sp(), 0xFFFE);
+    let _ = std::fs::remove_file(&p);
+}
+
+/// Б216: образ+BSS ровно 576 КБ -> MCB программы 'Z', свободного блока нет.
+#[test]
+fn exe_exact_fit_uses_last_mcb_and_no_free_block() {
+    // образ 4608 Б + BSS 585216 Б = 589824 Б = ровно 576 КБ
+    let p = write("exact", &mz(10, 0, 36576, 5120));
+    let mut l = ExeLoader::from_file(&p).unwrap();
+    let sys = l
+        .exec(
+            true,
+            &MachineConfig::default(),
+            &EnvironmentConfig::default(),
+            vec![],
+        )
+        .expect("exact fit must load");
+
+    let psp = 0x1000u16 - 0x10;
+    let m = MCB::read(&sys.machine, psp - 1);
+    assert_eq!(m.signature, MCB_SIGNATURE_LAST);
+    assert_eq!(m.owner, psp);
+    assert_eq!(m.size, 0x10 + (MAX_MCB_SEGMENT - 0x1000));
+    assert_eq!(mcb::max_available(&sys.machine, sys.first_mcb_segment), 0);
+
     let _ = std::fs::remove_file(&p);
 }

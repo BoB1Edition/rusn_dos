@@ -1,4 +1,5 @@
-use bus::{Machine, Motherboard};
+// Ver: 2 File: crate/dos/tests/int21_file_test.rs
+use bus::Motherboard;
 use dos::{DiskDriver, DosSystem};
 use emu_config::{EnvironmentConfig, MachineConfig};
 use x86::cpu::X86Cpu;

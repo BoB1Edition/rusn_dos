@@ -1,4 +1,4 @@
-// Ver: 1 File: crate/x86/tests/control_test.rs
+// Ver: 5 File: crate/x86/tests/control_test.rs
 use bus::{Cpu, Machine, Motherboard};
 use x86::cpu::X86Cpu;
 use x86::flags;
@@ -92,7 +92,7 @@ fn call_far_retf_enter_leave_bound() {
     cpu.step(&mut board);
     assert_eq!(cpu.registers.cs(), 0x2000);
     assert_eq!(cpu.registers.ip(), 0x0010);
-    assert_eq!(board.read_mem_u16(0x0FFE), 0x0000);
+    assert_eq!(board.read_mem_u16(0x0FFE), common::CODE_SEG);
     assert_eq!(board.read_mem_u16(0x0FFC), 0x0005);
 
     let (mut cpu, mut board) = boot(&[0xCB]);
@@ -119,18 +119,29 @@ fn call_far_retf_enter_leave_bound() {
     assert_eq!(cpu.registers.sp(), 0x1000);
 
     let (mut cpu, mut board) = boot(&[]);
-    board.write_mem_u8(0x200, 0x62);
-    board.write_mem_u8(0x201, 0x06);
-    board.write_mem_u8(0x202, 0x00);
-    board.write_mem_u8(0x203, 0x30);
+    common::emit(&mut board, 0x200, &[0x62, 0x06, 0x00, 0x30]);
     board.write_mem_u16(0x3000, 0);
     board.write_mem_u16(0x3002, 10);
-    board.write_mem_u16(0x0014, 0x4000);
-    board.write_mem_u16(0x0016, 0x0000);
+    common::set_ivt(&mut board, 5, 0x0000, 0x4000);
     cpu.registers.set_ip(0x200);
     cpu.registers.set_ax(100);
     cpu.registers.set_ds(0);
     cpu.step(&mut board);
     assert_eq!(cpu.registers.ip(), 0x4000);
     assert!(!flags::test_if(cpu.registers.flags()));
+}
+
+#[test]
+fn jcxz_selects_counter_by_address_size() {
+    // 66 — размер операнда, НЕ выбирает ECX для JCXZ.
+    let (mut cpu, mut board) = boot(&[0x66, 0xE3, 0x02, 0x90, 0x90, 0xF4]);
+    cpu.registers.set_ecx(0x0001_0000); // CX=0, ECX!=0
+    cpu.step(&mut board);
+    assert_eq!(cpu.registers.ip(), 5, "без 67 берётся CX=0 -> переход");
+
+    // 67 — размер адреса, выбирает ECX.
+    let (mut cpu, mut board) = boot(&[0x67, 0xE3, 0x02, 0x90, 0x90, 0xF4]);
+    cpu.registers.set_ecx(0x0001_0000);
+    cpu.step(&mut board);
+    assert_eq!(cpu.registers.ip(), 3, "с 67 берётся ECX!=0 -> без перехода");
 }

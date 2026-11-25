@@ -1,4 +1,4 @@
-// Ver: 1 File: crate/x86/tests/extended_test.rs
+// Ver: 3 File: crate/x86/tests/extended_test.rs
 use bus::{Cpu, Machine, Motherboard};
 use x86::cpu::X86Cpu;
 use x86::flags;
@@ -77,7 +77,7 @@ fn jcc_near_and_unknown_0f_halts() {
     assert_eq!(cpu.registers.ip(), 4);
     assert!(!cpu.is_halted());
 
-    let (mut cpu, mut board) = boot(&[0x0F, 0x00]);
+    let (mut cpu, mut board) = boot(&[0x0F, 0x0A]);
     cpu.step(&mut board);
     assert!(cpu.is_halted());
 }
