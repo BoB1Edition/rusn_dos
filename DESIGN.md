@@ -10,6 +10,8 @@ rusn_dos спроектирован как **модульный мультиси
 4. **DOS как слой, а не ядро**: DOS обёртка (DosSystem) связывает CPU + шину + файловую систему, но не встроена в CPU
 5. **Неблокирующий ввод через re-dispatch**: При suspend сохраняется только вектор; при появлении клавиши прерывание re-dispatches, а не перематывает стек
 6. **Окружение DOS как конфигурация**: `EnvironmentConfig` (PATH/COMSPEC/PROMPT) живёт в `emu_config` и строится в PSP, а не хардкодится в загрузчике
+7. **Единый отчёт об остановке**: фатальная остановка — `x86::stop::{build,finish,halt,halt_modrm}`, данные — `emu_diag::StopReport` (regs/prefixes/modrm/fpu/port/dos), формат — текст или JSON. Никакой ручной halt-логики на местах. Слои дополняют отчёт своими полями (x86 — регистры/FPU, dos — PSP/AH, bus — порт)
+8. **Лист-крейт диагностики**: `emu_diag` не знает про CPU/шину/DOS — только сериализуемые структуры и форматы; используется и x86, и dos, и будущими системами
 
 ## Ключевые архитектурные решения
 
@@ -60,6 +62,30 @@ DOS-программа может запускать ребёнка через `
 
 Каждый `fetch_u8()` не только инкрементирует EIP, но и сохраняет байт в `instruction_bytes`. Это позволяет tracer'у логировать полную последовательность байт инструкции без повторного чтения из памяти.
 
+### 8. Единая точка фатальной остановки (`x86::stop`)
+
+Вместо четырёх дублей halt-логики (`log + halted = true + сброс трассы`) все фатальные остановки проходят через `crate/x86/src/stop.rs`:
+
+```
+stop::build(cpu, kind, detail)  → StopReport (regs/prefixes/modrm/fpu, bytes, cs:ip начала инструкции)
+stop::finish(cpu, report)       → log::error(text) + cpu.stop = Some(report) + halted = true + tracer.flush()
+stop::halt / stop::halt_modrm   → build + finish
+```
+
+- Слои дополняют отчёт: dos (`interrupts/mod.rs`) добавляет `DosSnap {ah, al, psp, exit_code}` для векторов без обработчика; инструкции x87 — `FpuSnap` через `halt_modrm`.
+- Отчёт доступен в текстовом (`StopReport::to_text`) и JSON (`to_json`) виде; `TraceFormat` управляет форматом трассы (Default/Fixed; DosBox/Json — заглушки).
+
+### 9. x87 FPU — программная эмуляция
+
+`crate/x86/src/fpu/` — программная эмуляция сопроцессора x87 (387):
+
+- **`F80`** — 80-битный расширенный формат IEEE-754: знак, 15-битная экспонента, 64-битная мантисса. Хранит класс (`F80Class`) для special values (NaN/Inf/Denormal/Zero).
+- **`arith`** — распакованные (unpacked) арифметика/округление: `add/sub/mul/div/sqrt`, сравнения `cmp/ftst`, округление до целого. 4 режима округления (`RoundingMode`), флаги исключений (`ExceptionFlags`: invalid/denormal/zero-div/overflow/underflow/precision).
+- **`convert`** — конверсия F80 ↔ i16/i32/i64/f32/f64/BCD (80-битные BCD 18 цифр).
+- **`state`** — `FpuState` (CW/SW/TOP/Tag/стек 8 регистров), `Stats` биты исключений.
+- **`esc`** — диспетчер ESC-опкодов D8–DF (`execute_esc`): проверка CR0.EM/TS → #NM (в нашем случае halt+лог), декод ModRM, вызов операций, unmasked-исключение → halt+лог. Необработанные кодировки → `stop::halt_modrm(StopKind::FpuEsc, ...)`.
+- Каждое ESC-прерывание выполняет одну инструкцию x87; точность — отдельные юнит-тесты (arith 59, convert 42, f80 12, state 19, control 4, esc 34).
+
 ## Поток выполнения
 
 ```
@@ -101,11 +127,30 @@ main()
 ```
 Registers         — EAX..EDI, EIP, CS/DS/ES/SS/FS/GS, EFLAGS
 PrefixState       — has_address_size, has_operand_size, has_rep, segment_override...
-gdtr/idtr         — limit + base (для LGDT/LIDT/SGDT/SIDT)
-cr0               — для MOV CR0/CR3
+gdtr/idtr         — limit + base (для LGDT/LIDT/SGDT/SIDT); начальные лимиты = 0xFFFF
+cr0               — для MOV CR0/CR3, #NM FPU (EM/TS/MP)
+fpu               — FpuState (CW/SW/TOP/Tag, стек F80)
 pending_interrupt — для обработки внутренних SWI
+inhibit_interrupts / intr_shadow_arm — подавление прерываний на следующую инструкцию (STI/MOV SS/POP SS)
 tracer            — Box<dyn Tracer>
 instruction_bytes — сбор байтов для трассировки
+instruction_start_cs/ip — начало инструкции (для StopReport)
+stop              — Option<StopReport> (последняя фатальная остановка)
+```
+
+### StopReport (emu_diag)
+```
+kind        — StopKind (Opcode, Opcode0F, FpuEsc, Interrupt, Port, Mmio, ModelGate, ...)
+detail      — текст причины
+cs:ip       — адрес НАЧАЛА инструкции (с префиксами)
+bytes       — байты инструкции
+prefixes    — PrefixSnap (66/67/lock/rep/seg)
+modrm       — Option<ModRmSnap> (byte/mod/reg/rm)
+regs        — RegsSnap (EAX..EFlags)
+fpu         — Option<FpuSnap> (CW/SW/TW/TOP/ST(0..2))
+port        — Option<PortSnap> (для Port/Mmio)
+dos         — Option<DosSnap> (AH/AL/PSP/exit_code)
+model       — Option<String>
 ```
 
 ### Motherboard
@@ -172,3 +217,5 @@ errorlevel: u8
 6. **VGA SVGA**: VESA BIOS Extensions 2.0+
 7. **CPU speed control**: cycle-accurate PIT и синхронизация
 8. **Отладчик**: встроенный отладчик с брейкпоинтами
+9. **Трансцендентные x87** (FSIN/FCOS/FPTAN/FPATAN/F2XM1/FYL2X) и unmasked-исключения через IRQ (#NM)
+10. **Полные форматы трассы** DosBox/JSON (`TraceFormat::is_stub`), проброс `--trace-format`/`--stop-format` в CLI

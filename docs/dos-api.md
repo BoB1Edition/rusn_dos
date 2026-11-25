@@ -93,9 +93,9 @@
 | 2Ah | Get system date | `[x]` | epoch → (year, month, day) |
 | 2Ch | Get system time | `[x]` | |
 | 30h | Get DOS version | `[x]` | returns 6.22 |
-| 33h | Break check / boot drive / DOS version | `[x]` | AL=00/01/02/05/06 |
+| 33h | Break check / boot drive / DOS version | `[x]` | AL=00 get, 01 set, 02 swap, 05 boot drive (C:), 06 версия DOS 6.22 |
 | 35h | Get interrupt vector | `[x]` | читает из IVT |
-| 38h | Get country info | `[x]` | GET (DS:DX→буфер, AX=1/USA); SET (DX=FFFF) игнорируется |
+| 38h | Get country info | `[x]` | GET (DS:DX→34-байтовый блок, AX=1/USA: date MDY, `$`, `,`, `.`, `/`, `:`, 12h); SET (DX=FFFF) игнорируется |
 | 39h | Create directory (MKDIR) | `[ ]` | CF=1/AX=1 |
 | 3Ah | Remove directory (RMDIR) | `[ ]` | CF=1/AX=1 |
 | 3Bh | Change directory (CHDIR) | `[x]` | |
@@ -119,8 +119,8 @@
 | 4Fh | Find Next | `[x]` | |
 | 50h | Set PSP | `[x]` | `process_manager.current_psp` |
 | 51h | Get PSP | `[x]` | |
-| 52h | Get List of Lists | `[x]` | SYSVARS: `sysvars_segment:offset` (инициализирован `init_sysvars()`) |
-| 57h | Get/set file date-time | `[x]` | AL=00/02/04: реальные timestamps; AL=01/03/05: no-op, CF=0 |
+| 52h | Get List of Lists | `[x]` | SYSVARS: `sysvars_segment:offset` = `60:0026` (инициализирован `init_sysvars()`) |
+| 57h | Get/set file date-time | `[x]` | AL=00/02/04: реальные timestamp'ы (get write / access / create); AL=01/03/05: no-op, CF=0 |
 | 59h | Get extended error | `[ ]` | |
 | 5Ch | File locking | `[ ]` | |
 | 62h | Get PSP | `[x]` | дубликат 51h |
@@ -167,7 +167,11 @@ DTA имеет размер 43 байта (стандарт DOS):
 
 ## INT 23h — Ctrl+C Handler
 
-`[~]` Вызывается из AH=08h и AH=0Ah при Ctrl+C. Вектор может быть перенаправлен программой через INT 21h/AH=25h. Если обработчик не установлен — программа продолжается.
+`[~]` Вызывается из AH=08h и AH=0Ah при Ctrl+C. Вектор может быть перенаправлен через INT 21h/AH=25h. Если не установлен — программа продолжается.
+
+## INT 33h — Mouse
+
+`[ ]` **НЕ реализован.** Обработчика для вектора 33h нет в `interrupts/mod.rs` — вызов INT 33h завершится остановкой `StopReport::Interrupt`. Обратите внимание: функции «break check / boot drive / версия DOS» — это **INT 21h/AH=33h**, а не INT 33h.
 
 ## INT 2Fh — Multiplex Interrupt
 

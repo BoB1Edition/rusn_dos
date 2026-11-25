@@ -28,14 +28,17 @@ cargo build -p bus
 ## Тестирование
 
 ```bash
-# Все тесты
+# Все тесты (x86 56 инт + 199 юнит, dos 14 инт + 6 юнит, emu_diag 5)
 cargo test
 
-# Только x86 CPU
+# Только x86 CPU (RUST_MIN_STACK не нужен — обвязка tests/common/mod.rs)
 cargo test -p x86
 
-# Только DOS
+# Только DOS (loader/int21_file/path)
 cargo test -p dos
+
+# Диагностика
+cargo test -p emu_diag
 
 # С логами
 RUST_LOG=debug cargo test
@@ -100,7 +103,7 @@ Win usage: rusn_dos Win [-w <DIR>] [OPTIONS]
 ```
 
 Примечания:
-- `run_window()` (`Commands::Win` и запуск без подкоманды) — заглушка, возвращает `Ok(())` (паника `todo!` убрана). Реализация — отдельная задача (см. ERRORS.md #5).
+- `run_window()` (`Commands::Win` и запуск без подкоманды) — `todo!()` → паника. Реализация — отдельная задача (см. ERRORS.md #5).
 - `--mount` объявлен, но не используется (см. ERRORS.md #20).
 
 Коды выхода (src/main.rs):
@@ -167,7 +170,8 @@ read_only = true
 ```
 ├── crate/
 │   ├── bus/          # Трейты + Motherboard + PIC/PIT/VGA/Keyboard
-│   ├── x86/          # 80386+ CPU (регистры, флаги, все инструкции)
+│   ├── x86/          # 80386+ CPU (регистры, флаги, все инструкции) + x87 FPU (fpu/)
+│   ├── emu_diag/     # Диагностика: StopReport/TraceFormat/StopFormat (лист-крейт)
 │   ├── dos/          # DOS-оболочка (INT 21h, BIOS, EMS, MCB, FS, BAT, EXEC)
 │   ├── gui/          # Графическое окно (minifb)
 │   ├── emu_config/   # Типы конфигурации (Resolution, MachineConfig и др.)
@@ -179,10 +183,20 @@ read_only = true
 │   └── dreamcast/    # Sega Dreamcast (заглушка)
 ├── src/              # Точка входа (clap CLI)
 ├── docs/             # Документация
-├── test/             # Тестовые DOS-программы
+├── test/             # Тестовые DOS-программы (+ test_fpu.asm)
 ├── app/              # Монтируется как диск C:
 └── config.toml       # Пример конфигурации
 ```
+
+## Документация (docs/)
+
+- [Архитектура](docs/architecture.md)
+- [x86 Instructions](docs/x86.md) · [x87 FPU](docs/x87-fpu.md)
+- [Диагностика](docs/diagnostics.md)
+- [Трейты и шина](docs/bus.md)
+- [DOS API](docs/dos-api.md)
+- [Портирование](docs/porting.md)
+- Корневые: `AGENTS.md`, `CHANGELOG.md`, `DESIGN.md`, `ERRORS.md`, `GOALS.md`, `MEMORIES.md`, `README.md`, `SKILL.md`, `TODO.md`, `ALFA/BETA/PREALFA.md`
 
 ## Профили сборки
 

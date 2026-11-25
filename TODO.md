@@ -11,13 +11,14 @@
 
 - `[x]` IP — сделать 32-битным (`eip`), убрать ограничение `u16`
 - `[x]` Регистры — enable `eip` getter/setter, закомментированные в `registers.rs`
-- `[!]` `mov_ax_address` (0xA1) / `mov_address_ax` (0xA3) — НЕ dead code, реализованы в `mov/imm.rs`, вызываются из executor. Устаревший пункт — проверено 03.11.2026.
-- `[x]` `set_eflags` — до сих пор не форсирует бит 1 в отличие от `set_flags` → **не исправлено** (см. ERRORS.md)
-- `[!]` AF в shift/rotate — не передаётся (`false`), хотя реальный x86 меняет AF
-- `[x]` SGDT/SIDT — реализованы (пишут limit+base в память) в `system/control.rs`
-- `[!]` AAA (0x37) и AAS (0x3F) — отсутствуют в `executor.rs`
+- `[x]` `mov_ax_address` (0xA1) / `mov_address_ax` (0xA3) — НЕ dead code, реализованы в `mov/imm.rs`, вызываются из executor. Устаревший пункт — проверено 03.11.2026.
+- `[x]` SGDT/SIDT — реализованы (пишут limit+base в память) в `system/control.rs`; начальные GDTR/IDTR лимиты = 0xFFFF (исправлено 11.2026)
+- `[x]` RCL/RCR/SHLD/SHRD UB — исправлено: `shift.rs` на u128, `double_shift()` c no-op при count=0/>width (bit.rs)
+- `[x]` AAA (0x37) и AAS (0x3F) — РЕАЛИЗОВАНЫ в `alu/bcd.rs`
+- `[x]` `inhibit_interrupts` — shadow-механизм работает корректно (MOV SS/POP SS/STI подавляют прерывания ровно на следующую инструкцию)
+- `[ ]` BSF (0F BC) / BSR (0F BD) — НЕ реализованы (halt через StopKind::Opcode0F)
+- `[ ]` IMUL двухоперандный (0F AF) — НЕ реализован (только 3-операндные 69/6B)
 - `[!]` INT 08h — PIT не эмулирует реальный счётчик, таймер на wall-clock
-- `[!]` BSR/BSF (0F BD/BC) — не реализованы
 - `[!]` INT1 (0xF1) — заглушка (`halted = true`)
 - `[!]` WAIT (0x9B) — заглушка (no-op), не эмулирует FSTSW/FNSTSW
 
@@ -27,6 +28,16 @@
 - `[x]` INC/DEC — AF проверен для всех ширин (u8/u16/u32 через inc_width/dec_width/group_fe)
 - `[x]` NEG — AF устанавливается корректно (value & 0x0F != 0) для всех ширин
 - `[x]` AAM/AAD — реализованы, SF/ZF/PF по результату, CF/OF/AF сохраняются
+- `[x]` AAA/AAS — реализованы в `alu/bcd.rs` (без тестов — добавить)
+
+## 2.5. x87 FPU
+
+- `[x]` Модуль `crate/x86/src/fpu/` — F80 (80 бит), arith, convert, state, control, esc
+- `[x]` Базовые арифметические операции: FADD/FSUB/FMUL/FDIV/FSQRT/FNEG/FABS, сравнения (FCOM/FTST/FUCOM)
+- `[x]` Конверсия: FILD/FIST/FSTP i16/i32/i64/f32/f64, BCD
+- `[x]` Состояние: CW/SW/TW/TOP, #NM при CR0.EM/TS, маскируемые флаги; необработанные ESC → `StopKind::FpuEsc`
+- `[ ]]` Контрольные инструкции FSTCW/FSTSW/FNSTSW, FINIT — точная проверка по тестовым наборам
+- `[ ]` Трансцендентные (FSIN/FCOS/FPTAN/FPATAN/F2XM1/FYL2X) — при необходимости для DOS-приложений
 
 ## 3. DOS — Доработка API
 
@@ -53,11 +64,12 @@
 - `[x]` INT 21h / AH=2Ch — get system time
 - `[x]` INT 21h / AH=38h — get country info (GET/SET, текущий code = 1/USA)
 - `[x]` INT 21h / AH=33h — break check (get/set/swap), boot drive, версия DOS 6.22
+- `[x]` INT 21h / AH=57h — get/set file date-time (включая AL=02/04 access/create и AL=03/05 set no-op)
 - `[x]` INT 21h / AH=4B00h — EXEC (загрузка дочерних процессов через `ProcessManager::start_child()`/`finish_child()`)
 - `[x]` INT 21h / AH=4Dh — получить код возврата ребёнка
 - `[x]` INT 21h / AH=50h/51h/62h — Set/Get PSP (два геттера — 51h и 62h)
 - `[x]` INT 21h / AH=52h — Get List of Lists (SYSVARS, инициализируется `sys.init_sysvars()` в loader/mod.rs)
-- `[x]` INT 21h / AH=57h — get/set file date/time (get: реальные timestamps; set: no-op с CF=0)
+- `[ ]` INT 21h / AH=29h — parse filename (FCB) — реализован, проверить полноту
 - `[ ]` INT 21h / AH=39h — MKDIR
 - `[ ]` INT 21h / AH=3Ah — RMDIR
 - `[ ]` INT 21h / AH=59h — get extended error
@@ -65,6 +77,7 @@
 - `[ ]` INT 21h / AH=4B03h — EXEC overlay (возвращает CF=1/AX=1)
 - `[ ]` INT 21h / AH=5Ch — file locking
 - `[ ]` INT 21h / AH=71h — long filename (LFN) API
+- `[ ]` INT 33h — мышь (не реализован; в README это было ошибочно отмечено как break-check)
 
 ## 4. Периферия — Рефакторинг в плагинную систему
 
@@ -118,6 +131,13 @@
 - `[!]` PIT (8253) — текущая заглушка на wall-clock при port_read, нужна полноценная счётная эмуляция
 - `[ ]` RTC (MC146818) — CMOS RAM, порты 0x70/0x71
 - `[ ]` HPET / ACPI — для Windows-гостевых ОС
+
+## 4.7. Диспетчер остановок (emu_diag)
+
+- `[x]` Крейт `emu_diag`: `StopKind`, `StopReport` (текст/JSON, снапшоты regs/prefixes/modrm/fpu/port/dos), `TraceFormat` (default/dosbox/json/fixed), `StopFormat`
+- `[x]` `x86::stop` — единая точка остановки (`build`/`finish`/`halt`/`halt_modrm`)
+- `[ ]` Форматы трассы DosBox/JSON — заглушки (`is_stub() == true`), полная реализация T2.4
+- `[ ]` Управление форматом/стоп-отчётом через CLI/конфиг (`TraceFormat`/`StopFormat` пока не проброшены в clap)
 
 ## 5. Плагинная архитектура
 
@@ -201,8 +221,8 @@
 - `[x]` `App::resolve_program_path()` — поиск программы по PATH (COM/EXE/BAT)
 - `[x]` `FileSystem::resolve_for_open()` — открытие "голых" имён по search-каталогам
 - `[x]` `find_first()` — перебор каталогов поиска (cwd → каталог программы → PATH)
-- `[x]` Наследование окружения при EXEC: `resolve_child_env_seg()` читает PSP+0x2C родителя при env=0 (loader/mod.rs)
-- `[ ]` Поиск окружения у родителя при EXEC (env=0 → наследование дерева env)
+- `[x]` Наследование окружения при EXEC: `resolve_child_env_seg()` читает PSP+0x2C родителя при env=0 (loader/mod.rs); поиск окружения у родителя при env=0
+- `[ ]` `--mount` — флаг объявлен в CLI, но не обрабатывается (ERRORS.md #20)
 
 ## 10. Рефакторинг — Разбивка файлов на модули
 
@@ -214,8 +234,10 @@
 - `[x]` `system.rs` → выделен `crate/dos/src/process.rs` (`ProcessManager`, `ParentSnapshot` — EXEC-жизненный цикл)
 - `[x]` `bat/runner.rs` → подкаталог `bat/runner/` (`exec`, `commands`, `resolve`, `flow`, `types`, `util`)
 - `[x]` `system.rs` (x86) → `system/` (`control`, `flags`, `interrupt`, `io`, `misc`, `regs`)
+- `[x]` `stop.rs` (x86) — единая точка остановки (вместо дублей halt-логики)
+- `[x]` `fpu/` (x86) — новый модуль x87 (f80, arith, convert, state, control, esc)
 - `[ ]` `shift.rs` — разбить на подкаталог
-- `[ ]` `bit.rs` — разбить на подкаталог
+- `[ ]` `bit.rs` — уже рефакторизован (SHLD/SHRD + BT-группа в одном файле); при разрастании — подкаталог
 - `[ ]` `control.rs` (x86) — разбить на подкаталог
 - `[ ]` `system.rs` (dos) — избавиться от god object (EXEC/снимки уже в process.rs; остальное — на усмотрение)
 
@@ -226,7 +248,9 @@
 - `[ ]` GitHub Actions — build + test + lint (rustfmt + clippy)
 - `[ ]` Fuzz-тестирование декодера ModRM и опкодов
 - `[ ]` Интеграционные тесты: запуск реальных DOS .COM/.EXE через test.sh в CI
-- `[!]` `RUST_MIN_STACK` для x86-тестов (контроль/group/system переполняют стек без него, см. ERRORS.md #38)
+- `[x]` Тесты DOS-крейта — добавлены `crate/dos/tests/` (loader_test 5, int21_file_test 2, path_test 7) + юнит-тесты
+- `[x]` `RUST_MIN_STACK` больше НЕ нужен для x86-тестов (обвязка `common/mod.rs`, 1MB Motherboard)
+- `[ ]` Чистый clippy (см. ERRORS.md — осталось ~десятки предупреждений)
 
 ## 12. Документация
 
@@ -235,12 +259,14 @@
 - `[x]` TODO.md — дорожная карта
 - `[x]` docs/architecture.md — описание архитектуры
 - `[x]` docs/x86.md — список реализованных инструкций
+- `[x]` docs/x87-fpu.md — эмуляция x87 FPU (новый)
+- `[x]` docs/diagnostics.md — emu_diag: StopReport/TraceFormat (новый)
 - `[x]` docs/porting.md — как добавить поддержку новой периферии
 - `[x]` docs/bus.md — описание трейтов Machine, Cpu, Peripheral, Display
 - `[x]` docs/dos-api.md — полный список поддерживаемых INT 21h функций
 - `[x]` docs/build.md — сборка, зависимости, конфигурация
 - `[x]` README.md — главный README
-- `[x]` DESIGN.md — дизайн-документ (включая BAT и EXEC)
+- `[x]` DESIGN.md — дизайн-документ (включая BAT, EXEC, FPU, stop-report)
 - `[x]` SKILL.md — описание навыков
 - `[x]` ERRORS.md — известные ошибки
 - `[x]` MEMORIES.md — проектная память (решения, хронология)

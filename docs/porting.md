@@ -16,6 +16,8 @@ pub trait Peripheral {
 
 The `Display` trait (in `crate/bus/src/display.rs`) has an optional `pump_events()` method — override it to re-display the last frame during keyboard-wait suspend (used by `EmuWindow` to keep the window alive).
 
+> **Замечание**: на текущий момент `Peripheral::tick()`, `mem_read()`, `mem_write()` не вызываются Motherboard (порты диспетчеризуются напрямую) — см. ERRORS.md #7.
+
 ### Steps
 
 1. **Create a new file** in `crate/bus/src/peripherals/` or in a subdirectory for complex peripherals (e.g. `video/`, `audio/`), e.g. `mouse.rs`
@@ -87,7 +89,7 @@ All file handles 0–4 are pre-registered as character devices:
 For software interrupts (INT 10h, 16h, 33h, etc.):
 
 1. **Create handler** in `crate/dos/src/interrupts/`
-   - New file for new interrupt groups (e.g., `mouse.rs` for INT 33h)
+   - New file for new interrupt groups (e.g., `mouse.rs` for INT 33h — ещё не реализован)
    - Or add to existing `bios.rs`, `dos.rs`, or `ems.rs`
 2. **Add to dispatch** in `crate/dos/src/interrupts/mod.rs`:
    ```rust
@@ -95,6 +97,8 @@ For software interrupts (INT 10h, 16h, 33h, etc.):
    mouse::handle_int33(sys);
    ```
 3. **Set IVT entry** in `crate/dos/src/ivt.rs` (CS=0xF000 + offset)
+
+> Обработчик по-прежнему вызывается через `dispatch(vector)` из `step_frame()` (после suspend/resume re-dispatch). Вектор без обработчика завершается фатальной остановкой `StopReport::Interrupt`; при желании мягкого поведения добавьте ветку в `interrupts/mod.rs`.
 
 ### Implementing Non-Blocking Keyboard Input
 
@@ -131,7 +135,16 @@ For INT 21h / AH=0Ah (used by most text programs):
 4. Завершение ребёнка → `finish_child()` (восстановление снимка родителя из `parent_stack`).
 5. Код возврата — через INT 21h/AH=4Dh (`get_return_code`).
 
-## Adding a New Emulated System
+## Adding a New System Crate (x87 / standalone)
+
+For subsystems inside x86 (e.g. it's already there — the FPU):
+
+1. Create a subdirectory `crate/x86/src/fpu/` with `mod.rs` re-exporting public funcs
+2. Logic per file: `f80.rs` (value type), `arith.rs`, `convert.rs`, `state.rs`, `control.rs`, `esc.rs` (opcode dispatcher)
+3. Wire into executor: for x87 ESC range (D8–DF) call `execute_esc(cpu, machine, opcode)` instead of a plain halt
+4. Termination/report: use `crate::stop::{halt, halt_modrm}`; diagnostics structs come from `emu_diag` (leaf crate)
+
+For standalone emulated systems (NES, Mega Drive, ...), the flow is:
 
 ### Structure
 
@@ -199,6 +212,7 @@ Not yet implemented — currently all features are always compiled.
 - `RUST_LOG=info` / `RUST_LOG=debug` / `RUST_LOG=trace` for logging
 - Opcode tracer writes to `logopcode.txt`
 - Use `X86Cpu::new_with_tracer("logopcode.txt")` for instruction-level debugging
+- Fatal stops print `emu_diag::StopReport::to_text()`; parse the JSON for machine-readable diagnostics (`StopReport::to_json()`)
 
 ## Testing
 
@@ -206,8 +220,11 @@ Not yet implemented — currently all features are always compiled.
 # Run all tests
 cargo test
 
-# Run x86 instruction tests only
+# Run x86 instruction tests only (no RUST_MIN_STACK needed)
 cargo test -p x86
+
+# Run DOS tests
+cargo test -p dos
 
 # Run with logging
 RUST_LOG=debug cargo test

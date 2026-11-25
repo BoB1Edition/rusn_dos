@@ -4,8 +4,10 @@ rusn_dos — это мультисистемный эмулятор, напис�
 
 ## Возможности
 
-- **CPU**: 80386+ real mode, полный набор инструкций (300+ опкодов), ModRM с SIB, префиксы 0x66/0x67/REP/seg, флаги, SGDT/SIDT/LGDT/LIDT/SMSW/LMSW, 32-bit LEAVE/NULL BOUND
-- **DOS**: Загрузка COM/EXE (MZ), INT 21h (AH=00h-6Ch; реализованы 00h–4Fh, 50h–52h, 57h, 62h; не реализованы 39h/3Ah/59h/5Ch/71h), INT 2Fh, INT 33h (break check, boot drive, версия DOS), EXEC (AH=4Bh/4Dh) с восстановлением родителя через `ParentSnapshot`, SYSVARS/List of Lists (AH=52h), файловая система с несколькими дисками, устройства DOS (CON/NUL/COM/LPT/CLOCK$/EMMXXXX0), поиск файлов и программ по PATH
+- **CPU**: 80386+ real mode, полный набор инструкций (300+ опкодов), ModRM с SIB, префиксы 0x66/0x67/REP/seg, флаги, SGDT/SIDT/LGDT/LIDT/SMSW/LMSW (начальные GDTR/IDTR limit = 0xFFFF), 32-bit LEAVE/NULL BOUND, AAA/AAS, корректный `inhibit_interrupts` (MOV SS/POP SS/STI). Не реализованы: BSF/BSR, двухоперандный IMUL (0F AF)
+- **x87 FPU**: программная эмуляция 80-битного расширенного формата (`crate/x86/src/fpu/`): `F80`, арифметика (FADD/FSUB/FMUL/FDIV/FSQRT, сравнения), конверсия (FILD/FIST/FSTP i16/i32/i64/f32/f64/BCD), состояние CW/SW/TOP/Tag, округление (4 режима), ESC-диспетчер D8–DF, #NM при CR0.EM/TS (см. [docs/x87-fpu.md](docs/x87-fpu.md))
+- **Диагностика**: крейт `emu_diag` — единый отчёт об остановке (`StopReport` текст/JSON: регистры, префиксы, ModRM, FPU, порт, DOS), `StopKind`, форматы трассы; единая точка остановки `x86::stop` (replace halt-дублей)
+- **DOS**: Загрузка COM/EXE (MZ), INT 21h (AH=00h-6Ch; реализованы 00h–4Fh, 50h–52h, 57h, 62h; не реализованы 39h/3Ah/59h/5Ch/71h), INT 2Fh, EXEC (AH=4Bh/4Dh) с восстановлением родителя через `ParentSnapshot`, SYSVARS/List of Lists (AH=52h), файловая система с несколькими дисками, устройства DOS (CON/NUL/COM/LPT/CLOCK$/EMMXXXX0), поиск файлов и программ по PATH. INT 33h (мышь) НЕ реализован
 - **BAT-интерпретатор**: `.BAT`/`.CMD` уровня COMMAND.COM — echo, cd/cls/goto (вперёд и назад), `if errorlevel N`, `if exist`, set, pause, call, exit, rem, смена диска, раскрытие `%1`–`%9` и `%VAR%`, глубина вложенности через `--max-call-depth`; разбит на модули `bat/runner/{exec,commands,resolve,flow,types,util}`
 - **EXEC**: INT 21h/AH=4Bh/AL=00 (запуск дочерних процессов из DOS-программ) + AH=4Dh (код возврата); жизнь ребёнка — `ProcessManager` в `crate/dos/src/process.rs` (`start_child`/`finish_child`, `ParentSnapshot`, тracer ребёнка в `logopcode_<имя>.txt`); регистры ребёнка (AX/BX/CX/DX/SI/DI/BP) не обнуляются — см. ERRORS.md #33
 - **BIOS**: INT 10h (AH=00h–0Fh, 12h: видеорежимы, курсор, скроллинг, вывод символов, альтернативные функции), INT 16h (клавиатура), INT 15h (A20, расширенная память), INT 1Ah (часы), INT 08h/1Ch (таймер)
@@ -13,7 +15,7 @@ rusn_dos — это мультисистемный эмулятор, напис�
 - **VGA**: Текстовый режим 80x25, Mode 13h (320x200x8), планарные режимы 0Dh/0Eh/10h/12h (16 цветов), DAC 18-bit палитра (256 цветов), VGA sequencer + graphics controller + CRTC + attribute controller, VBE (VESA BIOS Extensions: 640x480x256 / 800x600x256 / 1024x768x256 / 24-bit), порты 0x3C0-0x3DA, Input Status 1 (retrace timing), attribute flip-flop, рендеринг через minifb
 - **Клавиатура**: 8042, Set 1 scancodes, буфер BIOS, prev_keys (только новые нажатия), suspend/resume (re-dispatch) для неблокирующего ввода
 - **Окружение DOS**: переменные PATH/COMSPEC/PROMPT из `[environment]` в config.toml, блок окружения строится в PSP при загрузке
-- **MCB**: DOS Memory Control Block — выделение/освобождение/изменение блоков памяти, коалесценция соседних свободных блоков; `init_sysvars()` инициализирует SYSVARS (List of Lists) в `0000:0040`
+- **MCB**: DOS Memory Control Block — выделение/освобождение/изменение блоков памяти, коалесценция соседних свободных блоков; `init_sysvars()` инициализирует SYSVARS (List of Lists) в `60:0026`
 - **Графическое окно**: minifb, 60 FPS, маппинг клавиш
 - **Stdin Bridge**: crossterm raw-mode опрос клавиатуры через stdin в консольном режиме, маппинг US scancodes
 
@@ -34,8 +36,11 @@ RUST_LOG=debug cargo run Run test/test1
 ├── crate/
 │   ├── bus/          # Трейты (Machine, Cpu, Display, Peripheral) + Motherboard + PIC/PIT/VGA/Keyboard
 │   │   └── peripherals/video/  # VGA — core, dac, planar, render, peripheral, vbe, types
-│   ├── x86/          # 80386+ CPU (регистры, флаги, ModRM, декодер)
-│   │   └── instructions/  # alu/ (core, util, eval, inst, bcd, incdec, group), mov/ (rm, imm, str_ops), bit, shift, control, exchange, group, stack, system/ (control, flags, interrupt, io, misc, regs)
+│   ├── x86/          # 80386+ CPU (регистры, флаги, ModRM, декодер) + x87 FPU (fpu/)
+│   │   ├── instructions/  # alu/ (core, util, eval, inst, bcd, incdec, group), mov/ (rm, imm, str_ops), bit, shift, control, exchange, group, stack, system/ (control, flags, interrupt, io, misc, regs)
+│   │   ├── fpu/          # x87 — f80, arith, convert, state, control, esc
+│   │   └── stop.rs       # единая точка фатальной остановки (StopReport → emu_diag)
+│   ├── emu_diag/     # Лист-крейт диагностики: StopKind, StopReport (текст/JSON), TraceFormat/StopFormat
 │   ├── dos/          # DOS-слой (загрузчики, BAT-интерпретатор, INT 21h/10h/16h/67h, EMS, MCB, файловая система)
 │   │   ├── bat/          # BAT-интерпретатор уровня COMMAND.COM
 │   │   │   └── runner/   # exec, commands, resolve, flow, types, util
@@ -57,13 +62,13 @@ RUST_LOG=debug cargo run Run test/test1
 ├── test.sh           # Скрипт прогона целевых программ
 └── config.toml       # Конфигурация эмулятора
 ```
-## Текущее состояние (07.11.2026)
+## Текущее состояние (25.11.2026)
 
-- `rusn_dos Win` и запуск без подкоманды → `run_window()` всё ещё заглушка (см. ERRORS.md #5)
+- `rusn_dos Win` и запуск без подкоманды → `run_window()` — `todo!()` (см. ERRORS.md #5)
 - `--mount` объявлен в CLI, но не обрабатывается (ERRORS.md #20)
-- `init_drivers()` (src/app.rs:248) — мёртвый код, не вызывается
-- AAA/AAS, BSF/BSR — не реализованы (см. docs/x86.md и ERRORS.md)
-- SHLD/SHRD — UB при imm=0 (ERRORS.md #2, CRITICAL); RCL/RCR исправлены
+- BSF/BSR, IMUL 0F AF — не реализованы (см. docs/x86.md и ERRORS.md); AAA/AAS, SHLD/SHRD UB, inhibit_interrupts — исправлены
+- x87 FPU: базовая арифметика/конверсия; трансцендентные не реализованы (docs/x87-fpu.md)
+- INT 33h (мышь) не реализован
 - Сводка ошибок по состоянию кода — в `ERRORS.md`
 
 ## Конфигурация
@@ -126,7 +131,7 @@ OPTIONS:
 
 Примечания:
 - `-s/--startdir` и `-w/--workdir` — параметры подкоманды `Run` (не глобальные).
-- Запуск `rusn_dos` без подкоманды (или с `Win`) сейчас ведёт в заглушку `run_window()` → возврат `Ok(())` (паника убрана, но команда не реализована, см. ERRORS.md #5).
+- Запуск `rusn_dos` без подкоманды (или с `Win`) сейчас ведёт в `run_window()` → `todo!()` (паника); реализация — отдельная задача (см. ERRORS.md #5).
 - `--mount` объявлен в CLI, но нигде не обрабатывается (см. ERRORS.md #20).
 
 Коды выхода:
@@ -139,6 +144,8 @@ OPTIONS:
 
 - [Архитектура](docs/architecture.md)
 - [Список инструкций x86](docs/x86.md)
+- [x87 FPU](docs/x87-fpu.md)
+- [Диагностика](docs/diagnostics.md) (emu_diag: StopReport/трассировка)
 - [Трейты и шина](docs/bus.md)
 - [DOS API reference](docs/dos-api.md)
 - [Сборка и настройка](docs/build.md)
@@ -154,11 +161,13 @@ OPTIONS:
 ## Тестирование
 
 ```bash
-cargo test -p x86           # Тесты CPU (RUST_MIN_STACK=16777216 при stack overflow)
-./test.sh                   # Прогон целевых программ (build + run, disks C: и Z:)
+cargo test                     # все тесты: x86 (56 интеграционных + юнит/FU), dos (14 инт + 6 юнит), emu_diag
+cargo test -p x86              # Тесты CPU (RUST_MIN_STACK НЕ нужен; обвязка crate/x86/tests/common/mod.rs)
+cargo test -p dos              # loader/int21_file/path тесты
 cargo run Run test/chain.bat --graphics hello
 cargo run Run test/fail.bat --graphics
 cargo run Run test/recurce.bat --graphics --max-call-depth 3   # проверка лимита глубины
+./test.sh                      # Прогон целевых программ (build + run, диски C: и Z:)
 ```
 
 ## Лицензия

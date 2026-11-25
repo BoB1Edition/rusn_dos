@@ -4,12 +4,46 @@ All notable changes to this project are documented here.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [2026-11-25] — x87 FPU, единый stop-report, тесты (aibranch)
+
+### Added
+
+- **x87 FPU** — новый модуль `crate/x86/src/fpu/` (`mod.rs`, `f80.rs`, `arith.rs`, `convert.rs`, `state.rs`, `control.rs`, `esc.rs`): программная эмуляция 80-битного расширенного формата `F80` (знак/экспонента 15 бит/мантисса 64 бита), базовые арифметические операции (`FADD/FSUB/FMUL/FDIV/FSQRT/FABS/FCHS/FCOM/FTST`), конверсия (`FILD/FIST/FST/FSTP` из/в i16/i32/i64/f32/f64/BCD), округление (4 режима), статус/контроль/теги, ESC-диспетчер `execute_esc()` для опкодов D8–DF с `#NM` при CR0.EM/TS. Полный список — `docs/x87-fpu.md`.
+- **`emu_diag` крейт** — новый лист-крейт диагностики (не зависит от CPU/шины/DOS): `StopKind`, `StopReport` (текст/JSON), снапшоты регистров/префиксов/ModRM/FPU/порта/DOS, `TraceFormat` (default/dosbox/json/fixed), `StopFormat`. Единый формат отчёта об остановке.
+- **`stop.rs` (x86)** — единая точка построения фатального отчёта: `stop::build()`/`stop::finish()`/`stop::halt()`/`stop::halt_modrm()` вместо четырёх дублей halt-логики; отчёт кладётся в `cpu.stop`, логируется, halted=true.
+- **Тесты**: интеграционные для DOS — `crate/dos/tests/loader_test.rs` (5), `int21_file_test.rs` (2), `path_test.rs` (7, путь/регистрозависимость/..); общая обвязка `crate/x86/tests/common/mod.rs` (`boot`/`boot_at`/`emit`/`set_ivt`/`pushed_frame`/`run`); все тесты x86 рефакторизованы на неё. Юнит-тесты в `emu_diag` (5), `tracer.rs` (4), `bit.rs` (7, incl. `shld_count_zero_is_noop`/`shld_word_count_over_width_is_noop`), `shift.rs` (4), `group.rs` (12).
+- **Тестовая программа** `test/test_fpu.asm` — проверка x87.
+
+### Changed
+
+- **AAA (0x37)/AAS (0x3F) РЕАЛИЗОВАНЫ** — `crate/x86/src/instructions/alu/bcd.rs:50-96` (ранее отсутствовали; теперь все четыре BCD: DAA/DAS/AAA/AAS).
+- **SHLD/SHRD: исправлен UB при imm=0 и count>width** — `bit.rs` `double_shift()`: `count == 0 || count > w` → no-op (никакого `(32-imm)` сдвига). Юнит-тесты `shld_count_zero_is_noop`, `shld_word_count_over_width_is_noop`.
+- **Начальное состояние GDTR/IDTR = 0xFFFF/0** — `cpu.rs` (`X86Cpu::new`), соответствует железу 80386+; фикс теста `lgdt_lidt_sgdt_smsw_live_on_cpu` (SGDT пишет limit 0xFFFF).
+- **`inhibit_interrupts`** — корректная реализация shadow (`intr_shadow_arm` + коммит в конце `step()`): подавление ровно на одну инструкцию после STI/MOV SS/POP SS. Тесты `mov_test`/`stack_test` больше не падают.
+- **`tracer.rs`** переписан на формат-зависимую запись (`TraceFormat`), аллокации на инструкцию отсутствуют; `FileTracer`/`NullTracer`.
+- **IIRC:** для MOVZX/MOVSX 16→16 сохраняется старшая часть назначения (upper-preserve); `bit.rs` рефакторизован (BT/BTS/BTR/BTC + SHLD/SHRD в одном файле).
+- **INT 21h/AH=57h** расширен: AL=02/04 (get access/create date-time), AL=03/05 (set — no-op CF=0) — `file_ops.rs`.
+- **INT 21h/AH=33h** расширен: AL=02 (swap), AL=05 (boot drive), AL=06 (версия DOS 6.22) — `misc.rs`.
+- **`dispatch.rs` (dos interrupts)** — `stop::build`/`DosSnap` для необработанных векторов (вместо прежнего лога).
+
+### Fixed
+
+- Тесты x86 перестали требовать `RUST_MIN_STACK` (обвязка `common/mod.rs` использует `Motherboard::new(MEM_SIZE)` с 1MB, а не полноразмерный стек).
+- `docs/*`, `README.md`, `AGENTS.md` и т.д. синхронизированы (SYSVARS = `60:0026`, см. ниже).
+- Мелочи clippy в рамках рефакторинга (не все — см. ERRORS.md).
+
+### Notes
+
+- **SYSVARS/List of Lists** — адрес `60:0026` (а НЕ `0000:0040`, как было ошибочно написано в README/CHANGELOG). `init_sysvars()` в `system.rs:367`.
+- **BSF/BSR (0F BC/BD)** и **IMUL двухоперандный (0F AF)** — по-прежнему НЕ реализованы (halt через `StopKind::Opcode0F`).
+- **EXEC Entry-regs (#33), e_maxep (#35), AH=48h BX=0 (#13), MKDIR/RMDIR/59h/5Ch/71h, INT 33h mouse** — не фиксировались, см. ERRORS.md.
+
 ## [Unreleased]
 
 ### Added
 
 - **ProcessManager (`crate/dos/src/process.rs`)** — жизненный цикл EXEC вынесен из `system.rs`: `start_child()`/`finish_child()`, снимок родителя в `ParentSnapshot` (регистры, tracer, DTA, first_mcb_segment, console_input, break_check, child_psp_segment), `current_psp`, отдельный tracer ребёнка (`logopcode_<имя>.txt`), поддержка вложенного EXEC через `parent_stack`.
-- **SYSVARS / List of Lists** — `DosSystem::init_sysvars()` заполняет блок по адресу `0000:0040` (сегмент первого MCB, DPB/SFT/CDS заглушки, размер сектора, boot drive, extended memory). Вызывается из `loader::load_executable()`; INT 21h/AH=52h возвращает `sysvars_segment:offset`.
+- **SYSVARS / List of Lists** — `DosSystem::init_sysvars()` заполняет блок по адресу `60:0026` (сегмент первого MCB, DPB/SFT/CDS заглушки, размер сектора, boot drive, extended memory). Вызывается из `loader::load_executable()`; INT 21h/AH=52h возвращает `sysvars_segment:offset`.
 - **INT 21h расширения**: AH=38h (get/set country info, code=1/USA), AH=50h (set PSP), AH=51h/62h (get PSP), AH=52h (get List of Lists), AH=57h (get/set file time-date; get — реальные timestamps, set — no-op CF=0).
 - **PSP-хелперы в `loader/mod.rs`**: `load_executable_in_place`, `prepare_child_psp`, `write_command_tail`, `write_fcb_block`, `resolve_child_env_seg` (наследование окружения через PSP+0x2C при env=0), `finalize_mcb_owner`, `setup_child_segments`, `push_child_return`, `finalize_child_context`, `clear_psp`.
 - **MCB-аллокатор** (e34ed4c/93605c5): защита от зацикливания цепочки, `max_available()`/`max_available_at()`, коалесценция соседних свободных блоков, grow в `modify`.

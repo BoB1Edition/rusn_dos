@@ -53,17 +53,27 @@ Default implementations provide `read_mem_u16/32`, `write_mem_u16/32`, `in_port1
 
 ### `x86` — CPU Core
 
-Full 80386+ real-mode CPU implementation (partial protected mode).
+Full 80386+ real-mode CPU implementation (partial protected mode) + software x87 FPU.
 
 | Module | Contents |
 |--------|----------|
 | `registers.rs` | `Registers` — EAX..EDX, ESI..EDI, EBP, ESP, EIP (32-bit), CS/DS/ES/SS/FS/GS, EFLAGS |
 | `flags.rs` | Flag constants (CF, PF, AF, ZF, SF, OF, IF, DF, TF, IOPL, NT), `compute_flags_u8/16/32()`, `compute_logical_flags_*()` |
-| `cpu.rs` | `X86Cpu` struct, `PrefixState` (66/67/0F/F2/F3/F0/seg overrides), instruction fetch, `Cpu` trait impl |
+| `cpu.rs` | `X86Cpu` struct, `PrefixState` (66/67/0F/F2/F3/F0/seg overrides), instruction fetch, `Cpu` trait impl, `intr_shadow_arm`/`inhibit_interrupts` |
 | `modrm.rs` | ModRM decoder with 16/32-bit addressing, SIB, segment defaults |
 | `executor.rs` | `execute(opcode)` and `execute_0f(opcode)` dispatch (single-byte + 0F prefix) |
-| `tracer.rs` | Instruction logging via `Tracer` trait — `FileTracer` + `NullTracer` |
+| `tracer.rs` | Instruction logging via `Tracer` trait — `FileTracer` + `NullTracer`, format-aware (`TraceFormat`) |
+| `stop.rs` | Single fatal-stop point: `build`/`finish`/`halt`/`halt_modrm` → `emu_diag::StopReport` |
+| `fpu/` | x87 FPU: `f80.rs` (80-bit format), `arith.rs`, `convert.rs`, `state.rs`, `control.rs`, `esc.rs` (D8–DF dispatcher), `mod.rs` |
 | `instructions/` | 11 instruction category modules (`alu/` subdir, `mov/` subdir, `system/` subdir, `bit`, `shift`, `control`, `exchange`, `group`, `stack`) |
+
+### `emu_diag` — Diagnostics Leaf Crate
+
+Serializable-only leaf crate (no CPU/bus/DOS dependencies):
+
+| Module | Contents |
+|--------|----------|
+| `lib.rs` | `StopKind` (Opcode, Opcode0F, FpuEsc, Interrupt, Port, Mmio, ModelGate, …), `StopReport` (snapshots: RegsSnap/PrefixSnap/ModRmSnap/FpuSnap/PortSnap/DosSnap), `to_text()`/`to_json()`, `TraceFormat` (Default/Fixed; DosBox/Json stubs), `StopFormat` (text/json) |
 
 ### `dos` — DOS Layer
 
@@ -71,12 +81,12 @@ Connects x86 CPU to DOS environment.
 
 | Module | Contents |
 |--------|----------|
-| `system.rs` | `DosSystem` — Motherboard + X86Cpu + FileSystem + EMS + DTA + suspend + `ProcessManager` + SYSVARS |
+| `system.rs` | `DosSystem` — Motherboard + X86Cpu + FileSystem + EMS + DTA + suspend + `ProcessManager` + SYSVARS (60:0026) |
 | `process.rs` | `ProcessManager` — жизненный цикл EXEC: `start_child()`/`finish_child()`, `ParentSnapshot` (память+CPU+DTA+break_check+tracer), `current_psp` |
 | `ivt.rs` | IVT initialization (0x00000-0x003FF), internal handler routing via CS=0xF000 |
 | `interrupts/` | `dos/` (INT 21h subdir: dispatch, console, file_ops, dir, find, memory, exec, misc), `bios.rs` (INT 10h/12h/15h/16h/1Ah/08h), `ems.rs` (INT 67h EMS 4.0) |
 | `loader/` | `mod.rs` (dispatch COM/EXE, `load_executable`, `load_executable_in_place`, PSP-хелперы, `init_sysvars`), `com_loader`, `exe_loader`, `exe_header`, `psp` |
-| `filesystem/` | Multi-drive filesystem (`mod.rs`: `FileSystem` core; `types.rs`: `DiskDriver`, `DeviceKind`/`FileHandle`, `FoundFile`; `path.rs`: DOS→host path resolution + `resolve_device`; `device.rs`: handle I/O; `find.rs`: wildcard matching + 8.3 formatting + DTA search; `search.rs`: PATH/program-location search helpers) |
+| `filesystem/` | Multi-drive filesystem (`mod.rs`: `FileSystem` core; `types.rs`: `DiskDriver`, `DeviceKind`/`FileHandle`, `FoundFile`; `path.rs`: DOS→host path resolution + `resolve_device`; `device.rs`: handle I/O; `find.rs`: wildcard matching + 8.3 formatting + DTA search + `system_time_to_dos_datetime`; `search.rs`: PATH/program-location search helpers) |
 | `bat/runner/` | BAT-интерпретатор: `exec.rs` (run_batch/exec_line/run_command/run_external), `commands.rs` (встроенные команды), `resolve.rs` (resolve_command, PATH), `flow.rs` (Flow), `types.rs` (BatConfig/ShellState/PumpFn), `util.rs` |
 | `mcb.rs` | DOS Memory Control Block allocator (allocate/free/modify/coalesce) |
 | `consts.rs` | Memory size constants (DOS_MEMORY_SIZE, MCB, MAX_MCB_SEGMENT) |
@@ -87,7 +97,7 @@ Connects x86 CPU to DOS environment.
 - **`suspended: Option<SuspendedCall>`** — non-blocking keyboard wait. When a DOS/BIOS function needs a key but the buffer is empty, the call is suspended and the main loop polls keys instead of busy-waiting.
 - **`console_input: ConsoleInputState`** — state for INT 21h / AH=0Ah (buffered input), tracks active flag, buffer address, max chars, current count.
 - **`process_manager: ProcessManager`** — EXEC state: `parent_stack: Vec<ParentSnapshot>`, `current_psp`, tracer management (`log_prefix`, `trace_enabled`). `start_child()` snapshots the parent (registers, tracer, DTA, MCB, console_input, break_check), loads the child in-place, creates a per-child tracer (`logopcode_<name>.txt`); `finish_child()` restores the parent and sets AX/CF for AH=4Dh.
-- **`sysvars_segment` / `sysvars_offset`** — List of Lists pointer (INT 21h/AH=52h). Filled by `init_sysvars()` (called from `loader::load_executable`): MCB chain segment, DPB/SFT/CDS pointers (stubs 0xFFFF:0xFFFF), sector size, boot drive, etc. at `60:0026`.
+- **`sysvars_segment` / `sysvars_offset`** — List of Lists pointer (INT 21h/AH=52h) at **`60:0026`**. Filled by `init_sysvars()` (called from `loader::load_executable`): MCB chain segment, DPB/SFT/CDS pointers (stubs 0xFFFF:0xFFFF), sector size, boot drive, extended memory.
 
 #### EXEC flow (`ProcessManager`)
 

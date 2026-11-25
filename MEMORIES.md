@@ -42,6 +42,16 @@
 
 ## Хронология
 
+### 2026-11-24/25 — x87 FPU, единый stop-report, тесты, мелкие фиксы (aibranch)
+
+- **x87 FPU** — новый `crate/x86/src/fpu/` (f80, arith, convert, state, control, esc): программная эмуляция 80-битного `F80`, базовые арифметические/конверсия, состояние x87, ESC-диспетчер D8–DF, #NM при CR0.EM/TS. Тесты: `test/test_fpu.asm` + 170 юнит-тестов в fpu/.
+- **emu_diag** — новый лист-крейт: `StopKind`, `StopReport` (текст/JSON, snapshots), `TraceFormat` (default/fixed; dosbox/json — stubs), `StopFormat` (text/json). Не зависит от CPU/шины/DOS.
+- **`stop.rs` (x86)** — единая точка фатальной остановки (`build`/`finish`/`halt`/`halt_modrm`); dos-слой дополняет отчёт `DosSnap`. Заменил 4 прежних дубля halt-логики.
+- **Фиксы**: AAA (0x37)/AAS (0x3F) реализованы (`alu/bcd.rs`); SHLD/SHRD `count==0 || count>w` → no-op (`bit.rs::double_shift`); начальные GDTR/IDTR = 0xFFFF (cpu.rs); `inhibit_interrupts` — корректный shadow (`intr_shadow_arm`, коммит в конце `step()`); AA/AAS/SHLD/SHRD — юнит-тесты.
+- **Тесты DOS** — `crate/dos/tests/` (loader_test 5, int21_file_test 2, path_test 7) + юнит-тесты в src (loader 2, exe_header 1, device 3). Оборвязка x86 `tests/common/mod.rs` (код вне IVT, 1MB RAM) — `RUST_MIN_STACK` больше не нужен.
+- **INT 21h/AH=57h** — AL=02/04 (get access/create date-time), AL=03/05 (set, no-op). **AH=33h** — AL=02 (swap), 05 (boot drive), 06 (версия DOS 6.22).
+- **Документация** синхронизирована: CHANGELOG/TODO/ERRORS/README/AGENTS/SKILL/DESIGN/GOALS + docs/*; добавлен `docs/x87-fpu.md`.
+
 ### 2026-11-06/07 — память, MCB, EXEC-жизненный цикл, процесс-менеджер
 
 - `crate/dos/src/process.rs` (Ver 5) — `ProcessManager` перенесён из `system.rs`: `start_child()`/`finish_child()`, `ParentSnapshot` (registers, tracer, DTA, MCB, console_input, break_check, child_psp), `current_psp`, раздельные tracer'ы детей (`logopcode_<имя>.txt`).
@@ -74,10 +84,13 @@
 
 ## Ловушки (почему код так выглядит)
 
-- **RCL/RCR** — `wide = 64` при 32-bit, сдвиг `1u64 << 64` — UB. Живой баг (ERRORS.md #1), аккуратно при правках.
-- **SHLD/SHRD** — `imm = 0` не покрывается `if imm > 31`, `>> 32` — UB (ERRORS.md #2).
+- **RCL/RCR** — `wide = 64` при 32-bit, сдвиг `1u64 << 64` — UB. Закрыто: `shift.rs` на u128 (5a75460). При правках не возвращать «узкие» сдвиги.
+- **SHLD/SHRD** — `imm = 0` не покрывался `if imm > 31`, `>> 32` — UB. Закрыто: `double_shift()` no-op при `count == 0 || count > w` (`bit.rs`). Юнит-тесты `shld_count_zero_is_noop`/`shld_word_count_over_width_is_noop`.
+- **SYSVARS** — адрес `60:0026`, НЕ `0000:0040` (README/CHANGELOG ранее содержали ошибку; исправлено 25.11.2026).
+- **`inhibit_interrupts`** — коммитится в КОНЦЕ `step()` из `intr_shadow_arm`: флаг виден ровно одну следующую инструкцию. Не сбрасывать в `step()` вручную.
+- **ESC x87** — CR0.EM/TS → #NM, но реализуется halt'ом + лог (не IRQ), unmasked-исключение — тоже halt (ERRORS.md #41). Не «молчаливые» no-op: необработанные кодировки → `stop::halt_modrm(StopKind::FpuEsc)`.
 - **BAT display borrow** — дисплей в `runner.rs` передаётся по значению `Option<&mut dyn Display>` через всю цепочку; заимствование окна живёт только на время вызова (`child_loop`), чтобы BorrowChecker не растягивал borrow на итерации.
 - **`--no-stdin-keys` + интерактивная программа** — `NO_STDIN_KEYS_ERR` в `stdin_bridge.rs`; в BAT-ветке своя константа `NO_STDIN_MSG` (дублирование, ждёт унификации).
-- **`tty_write`** — индекс `cursor_row * 80 + cursor_col` без bounds-check в `bios.rs`; писать в CRTC напрямую может увести за буфер.
+- **`tty_write`** — индекс `cursor_row * 80 + cursor_col` без bounds-check в `bios.rs` (ERRORS.md #3); писать в CRTC напрямую может увести за буфер.
 - **`file_ops.rs` / `misc.rs`** — отдельные копии перевода epoch→дата; правки дат делать в обеих (или выносить в `datetime.rs`).
 - **Диск C:** — хардкод во многих местах (`get_current_drive`, `get_current_directory` при DL=0). При введении других дисков искать все такие места.

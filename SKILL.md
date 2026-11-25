@@ -11,12 +11,14 @@
 - Двухбайтовые опкоды 0x0F
 - Планарные видео-режимы VGA (sequencer, graphics controller, CRTC, attribute controller, DAC палитра)
 - Разбивка крупных файлов инструкций на подкаталоги с модулями (`alu/`, `mov/`, `system/`)
+- Единая точка остановки: `x86::stop::{halt,halt_modrm}` + отчёт `emu_diag::StopReport` (не дублировать halt-логикой)
+- x87 FPU: `fpu/` (f80, arith, convert, state, control, esc) — программная эмуляция 80-битного расширенного формата
 
 ### 2. Разработка DOS API
 
-- INT 21h функции (AH=00h-6Ch): файловые операции, управление памятью (MCB), DTA, ввод/вывод, EXEC (AH=4Bh/4Dh), PSP (50h/51h/62h), SYSVARS/List of Lists (52h), дата/время (2Ah/2Ch), country (38h), file date-time (57h)
+- INT 21h функции (AH=00h-6Ch): файловые операции, управление памятью (MCB), DTA, ввод/вывод, EXEC (AH=4Bh/4Dh), PSP (50h/51h/62h), SYSVARS/List of Lists (52h), дата/время (2Ah/2Ch), country (38h), file date-time (57h, включая AL=02/04)
 - INT 2Fh мультиплексные прерывания (DPMI, Windows)
-- INT 33h — break check (получить/установить), boot drive, версия DOS
+- INT 21h/AH=33h — break check (получить/установить/swap), boot drive, версия DOS (внимание: это НЕ INT 33h — мышь не реализована)
 - Механизм suspend/resume для неблокирующего ввода с клавиатуры
 - INT 10h функции (AH=00h-0Fh, 12h): видеорежимы, курсор, скроллинг, вывод символов
 
@@ -49,6 +51,9 @@
 - `--no-log` для отключения трассировки
 - `-w C:\\<dir>` для установки DOS-рабочей директории (в test.sh используется для biing/XCOM/TASM)
 - `--max-call-depth N` для проверки рекурсивных .BAT (короткого флага нет; `-d` из старых заметок не существует)
+- Фатальная остановка — единый `StopReport` (текст/JSON) из `emu_diag`; снапшот регистров/префиксов/ModRM/FPU/порта/DOS
+- Трассировка форматов: `TraceFormat::{Default,Fixed,DosBox(стub),Json(стub)}` — DosBox/Json пока fallback на Default (`is_stub()`)
+- `/review` в коде: x87-останов (`StopKind::FpuEsc`) и `log::error` unmasked FPU-исключения — не «молчаливые» заглушки, а точки диагностики
 
 ### 7. Документирование/Документация
 
@@ -70,6 +75,14 @@
 1. Добавить обработку в `crate/dos/src/interrupts/dos/` (в соответствующий модуль `console.rs`, `file_ops.rs`, `dir.rs`, `find.rs`, `memory.rs`, `exec.rs`, `misc.rs`) или `bios.rs`/`ems.rs`
 2. Добавить в dispatch `interrupts/dos/dispatch.rs`, вектор в `interrupts/mod.rs` если новый вектор
 3. Обновить `docs/dos-api.md` и `README.md`
+
+### Добавление x87-инструкции
+1. Найти ESC-группу в `crate/x86/src/fpu/esc.rs` (dispatch_d8..dispatch_df)
+2. Арифметика/конверсия принадлежит операнду: добавить функцию в `arith.rs`/`convert.rs`/`state.rs` (работает с `F80`), или обработать кодировку прямо в `esc.rs`
+3. Необработанную кодировку НЕ оставлять «молчаливым» ходом — использовать `stop::halt_modrm(StopKind::FpuEsc, ...)`
+4. Написать юнит-тест в соответствующем модуле `fpu/`
+5. Обновить `docs/x87-fpu.md`
+6. Учесть #NM: CR0.EM/TS проверяется в `execute_esc` (ESC в эмуляторе при EM/TS → `halted = true` + лог, см. ERRORS.md #41)
 
 ### Добавление периферии
 1. Создать файл в `crate/bus/src/peripherals/` (или подкаталог для сложных устройств, например `video/`)
@@ -146,7 +159,9 @@
 ```bash
 cargo build                               # Сборка
 cargo clippy                              # Линтер
-cargo test -p x86                         # Тесты CPU
+cargo test                                # Все тесты (x86 56 инт + 199 юнит, dos 14 инт + 6 юнит, emu_diag 5)
+cargo test -p x86                         # Тесты CPU (обвязка tests/common/mod.rs, RUST_MIN_STACK не нужен)
+cargo test -p dos                         # Тесты DOS (loader/int21_file/path)
 cargo run Run test/test2 --graphics       # Запуск DOS-программы
 cargo run Run test/build.bat --graphics   # Запуск BAT-файла
 cargo run Run app/XCOM/GO.COM --graphics -w C:\\XCOM

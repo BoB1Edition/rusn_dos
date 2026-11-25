@@ -4,9 +4,10 @@
 
 ### Архитектура
 
-- `crate/` — workspace с крейтами: `x86`, `bus`, `dos`, `gui`, `emu_config`, `nes`, `megadrive`, `snes`, `jvm`, `saturn`, `dreamcast`
+- `crate/` — workspace с крейтами: `x86`, `bus`, `dos`, `gui`, `emu_config`, `emu_diag`, `nes`, `megadrive`, `snes`, `jvm`, `saturn`, `dreamcast`
 - `crate/bus` — шина, трейты `Machine`, `Cpu`, `Display`, `Peripheral`, `Memory`, примитивы; материнская плата `Motherboard` с периферией (PIC, PIT, клавиатура, VGA)
-- `crate/x86` — эмуляция CPU 80386+: регистры, флаги, ModRM (16/32-bit + SIB), декодер (`execute`/`execute_0f`), все инструкции
+- `crate/x86` — эмуляция CPU 80386+: регистры, флаги, ModRM (16/32-bit + SIB), декодер (`execute`/`execute_0f`), все инструкции; `fpu/` — программная эмуляция x87 (80-битный `F80`); `stop.rs` — единая точка фатальной остановки
+- `crate/emu_diag` — лист-крейт диагностики: `StopKind`, `StopReport` (текст/JSON), снапшоты регистров/префиксов/ModRM/FPU/порта/DOS, `TraceFormat`/`StopFormat`; не знает про CPU/шину/DOS
 - `crate/dos` — DOS-оболочка: загрузчики EXE/COM, BAT-интерпретатор, файловая система (многодисковая + устройства DOS + поиск по PATH), IVT, MCB, EMS, SYSVARS, EXEC (AH=4Bh/4Dh), прерывания (INT 08h–67h)
 - `crate/gui` — графическое окно (minifb), клавиатура (scancode → DOS)
 - `crate/emu_config` — типы конфигурации (Resolution, MachineConfig, VideoConfig, SoundConfig, DriverConfig, CpuConfig, EnvironmentConfig)
@@ -42,12 +43,21 @@
 - `crate/dos/src/process.rs` — `ProcessManager` (EXEC): `start_child`/`finish_child`, `ParentSnapshot`, `current_psp`, тracer ребёнка.
 - `crate/dos/src/bat/runner/` разбит на: `exec.rs`, `commands.rs`, `resolve.rs`, `flow.rs`, `types.rs`, `util.rs`, `mod.rs`.
 - `crate/bus/src/peripherals/video/` разбит на: `core.rs`, `dac.rs`, `planar.rs`, `render.rs`, `peripheral.rs`, `vbe.rs`, `types.rs`, `mod.rs`.
+- `crate/x86/src/fpu/` — x87: `f80.rs` (80-битный формат), `arith.rs`, `convert.rs`, `state.rs`, `control.rs`, `esc.rs` (диспетчер D8–DF), `mod.rs`.
 - ModRM разбирается через `ModRm::from_byte()` + `resolve_address()` / `resolve_offset()`
 - Префиксы 0x66/0x67 обрабатываются через `cpu.prefixes.has_operand_size / has_address_size`
 - Флаги: `compute_flags_u8/16/32()` для арифметики, `compute_logical_flags_*()` для логики
 - INC/DEC не меняют CF — сохранять через `old_cf = flags & CF`
 - 0x0F двухбайтовые опкоды — через `execute_0f()`
+- x87 ESC (D8–DF) — через `execute_esc()`; #NM при CR0.EM/TS; необработанные кодировки → `stop::halt_modrm(StopKind::FpuEsc, ...)`
+- Фатальный останов — через `crate/x86/src/stop.rs` (`stop::halt`/`stop::halt_modrm`), отчёт строится в `emu_diag::StopReport`; НЕ дублировать halt-логикой вручную
 - `fetch_u8/u16/u32` автоматически инкрементируют EIP и пишут в `instruction_bytes` для трассировки
+
+### Тестирование x86 и DOS
+
+- Интеграционные тесты x86 — `crate/x86/tests/`, общая обвязка `common/mod.rs`: `boot(&[bytes])` (код в CODE_SEG 0x0800, стек 0x1000), `boot_at`, `emit`, `set_ivt`, `pushed_frame`, `run` (шаг до halt). Код кладётся ВНЕ IVT и стека — тесты не зависят от `RUST_MIN_STACK`, не используют полноразмерную видеопамять.
+- Тесты DOS — `crate/dos/tests/` (`loader_test.rs`, `int21_file_test.rs`, `path_test.rs`); юнит-тесты внутри модулей (`#[cfg(test)]`).
+- Новый тест на опкод: функция в соответствующем тесте + массив байт в `boot()`; HLT (`0xF4`) в конце последовательности.
 
 ### Разработка BAT-интерпретатора
 
@@ -71,7 +81,10 @@
 
 ```bash
 cargo build
-cargo test -p x86       # модульные тесты CPU
+cargo test            # все тесты (x86 56 интеграционных + 199 юнит, dos 14 интеграционных, emu_diag)
+cargo test -p x86     # интеграционные тесты CPU (обвязка common/mod.rs, RUST_MIN_STACK не нужен)
+cargo test -p dos     # loader/int21/path тесты
+cargo test -p emu_diag
 cargo run Run test/test1
 cargo run Run test/test2 --graphics
 cargo run Run test/build.bat --graphics
@@ -82,6 +95,7 @@ RUST_LOG=debug cargo run Run test/test1
 - Тестовые DOS-программы живут в `test/` (исходники `.asm`) и в `app/test/` (собранные `.com`/`.exe`/`.bat`, см. `test/build.bat`)
 - Скрипт прогона: `test.sh` (сборка + запуск всех целевых программ)
 - Новые BAT-тесты: `test/chain.bat` (params, SET, errorlevel, CALL), `test/fail.bat` (errorlevel + goto + exit code), `test/build.bat` (TASM сборка в DOS), `test/recurce.bat` — рекурсия на глубину через `--max-call-depth`
+- FPU-тесты: `test/test_fpu.asm` + юнит-тесты в `crate/x86/src/fpu/` (arith 59, convert 42, f80 12, state 19, control 4, esc 34)
 
 ### Соглашения
 
@@ -92,21 +106,21 @@ RUST_LOG=debug cargo run Run test/test1
 - Железо: PIC (8259), PIT (8253), клавиатура (8042), VGA (CRTC, sequencer, DAC, attribute controller, graphics controller) — в `crate/bus/src/peripherals/`
 - Устройства DOS: `tty_write()` — пишет и в VRAM и в stdout (используется INT 21h/AH=02h,06h,09h,0Ah, INT 10h/AH=0Eh в текстовом режиме)
 - Механизм suspend/resume для неблокирующего ввода: `SuspendedCall` в `system.rs` (re-dispatch через `dispatch(vector)`, не stack-unwind)
-- EXEC (INT 21h/AH=4Bh/AL=00 + AH=4Dh): `exec_program()` в `crate/dos/src/interrupts/dos/exec.rs`, жизненный цикл ребёнка — `start_child()`/`finish_child()` в `crate/dos/src/process.rs` (снимок родителя в `ParentSnapshot`, копирование command tail и FCB в PSP ребёнка, восстановление при завершении)
 - SYSVARS/List of Lists: `init_sysvars()` в `crate/dos/src/system.rs` (сегмент `60:0026`), INT 21h/AH=52h возвращает `sysvars_segment:offset`
 - Окружение DOS: `EnvironmentConfig` в `crate/emu_config` (переменные PATH/COMSPEC/PROMPT), строится в PSP через `build_environment_block()` в `crate/dos/src/loader/psp.rs`; поиск программ по PATH в `resolve_program_path()` (src/app.rs), `resolve_for_open()` (filesystem.rs), `path_entries()` (emu_config)
 - Ошибки: `Result<T, Box<dyn Error>>` в `src/`, `Result<T, String>` в `filesystem.rs`; коды выхода программы — `u8` (`App::run()`/`run_with_graphics()` возвращают `Result<u8, Box<dyn Error>>`, `main` завершается с кодом программы или 1 при ошибке эмулятора)
 
 ### Приоритетные направления
 
-1. x86 real mode — корректность опкодов и флагов (RCL/RCR/SHLD/SHRD UB, AAA/AAS, BSF/BSR)
+1. x86 real mode — корректность опкодов и флагов (осталось: BSF/BSR, IMUL 0F AF, AF в shift, eflag-форс бита 1)
 2. Загрузчики EXE/COM — полная поддержка MZ и COM (e_maxep, обнуление Entry-регистров — ERRORS.md #33/#35)
-3. DOS API — INT 21h/AH=00h-6Ch (остатки: 39h/3Ah/59h/71h), INT 2Fh, INT 33h, EXEC 4B00h
+3. DOS API — INT 21h/AH=00h-6Ch (остатки: 39h/3Ah/59h/71h), INT 2Fh, INT 33h (мышь), EXEC 4B00h (AL=01/03)
 4. BAT-интерпретатор — echo/cd/cls/goto/if/set/pause/call/exit/rem, CALL :label на Этапе 4 не поддерживается
 5. VGA — планарные режимы (0Dh/0Eh/10h/12h), DAC 18-bit палитра, sequencer/graphics controller, INT 10h (AH=00h–0Fh, 12h), курсор
 6. Звук — реализация PC Speaker, SB, SB16, SB pro, UltraSound, Pro Audio Spectrum, Pro Audio Spectrum 16
 7. Поддержка NES
 8. Поддержка sega megadrive
 9. VBE (VESA BIOS Extensions) — режимы 101h/103h/105h/112h, LFB, банкинг
-10. Документация
-11. Стабилизация
+10. x87 FPU — доводка трансцендентных, точность по test_fpu/test-наборам
+11. Документация
+12. Стабилизация

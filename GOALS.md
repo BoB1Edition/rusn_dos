@@ -13,10 +13,10 @@ rusn_dos — **мультисистемный ретро-эмулятор на R
 ### P1. Корректность ядра x86 (real mode)
 
 Без точного CPU не запустится ни одна программа. Приоритет:
-- Устранение критических UB: RCL/RCR (`1u64 << 64`), SHLD/SHRD (`>> (32 - imm)`), bounds-check `text_buffer`
-- Недостающие опкоды: AAA/AAS, BSR/BSF; правильные AF/OF в shift/rotate
-- Проверка флагов против эталонных наборов (ficl-pentium / WikiChip) на программных тестах
-- Регрессионные тесты на каждый опкод (`crate/x86/tests/`), прогон в CI
+- Завершить недостающие опкоды: BSF/BSR, IMUL 0F AF (двухоперандный); проверить AF/OF в shift/rotate; силовой бит 1 EFLAGS
+- Зафиксировать регрессию: тесты на каждый опкод (`crate/x86/tests/` — 56 инт + 199 юнит), прогон в CI
+- x87 FPU: трансцендентные (FSIN/FCOS/FPTAN/FPATAN/F2XM1/FYL2X) и unmasked-исключения (#NM)
+- Уже закрыто (июль-ноябрь 2026): RCL/RCR u128, SHLD/SHRD count guard, AAA/AAS, inhibit_interrupts, GDTR/IDTR init, move в единый stop-report
 
 ### P2. Полнота DOS API (INT 21h)
 
@@ -49,10 +49,10 @@ rusn_dos — **мультисистемный ретро-эмулятор на R
 
 ### P6. Стабилизация и качество кода
 
-- Убрать все clippy-предупреждения (десятки), dead code (`init_drivers`, `--mount`), унифицировать типы ошибок (`Box<dyn Error>` vs `String`)
-- Тесты в `bus` и `dos` (сейчас 0), навести порядок в `ERRORS.md` по мере фиксов
+- Убрать все clippy-предупреждения (десятки), dead code (`--mount`, `init_memory_map`, PIC `get_next_interrupt`), унифицировать типы ошибок (`Box<dyn Error>` vs `String`)
+- Тесты в `bus` (сейчас 0); навести порядок в `ERRORS.md` по мере фиксов
 - EXEC-остатки: не обнуляются Entry-регистры ребёнка и не учитывается `e_maxep` (ERRORS.md #33/#35)
-- Исправить CRITICAL/HIGH из ERRORS.md: RCL/RCR и SHLD/SHRD UB (частично устранены: shift.rs на u128; SHLD/SHRD ещё держат `(32-imm)` при imm=0 — проверено 06.11.2026), `inhibit_interrupts`, bounds-check text_buffer
+- Исправить HIGH из ERRORS.md: bounds-check text_buffer (#3), PIC-цепочка (#4), дублирование даты (#6), Peripheral-диспетчеризация (#7)
 
 ## Векторы развития
 
@@ -85,14 +85,14 @@ PIC/PIT → реальное железо (VGA-тайминги, прерыва�
 Цель: эмулятор не падает и не валится в UB на целевых программах.
 
 - Зафиксировать текущий прогон `test.sh` — целевой список программ-эталонов
-- Устранить CRITICAL-ошибки из ERRORS.md (SHLD/SHRD UB, bounds text_buffer; RCL/RCR уже на u128)
-- Добиться чистой `cargo clippy` и отсутствия dead code
-- Повысить полноту DOS API: AH=39h/3Ah/59h, EXEC AL=01h/03h, AH=48h BX=0
+- Устранить HIGH-ошибки из ERRORS.md (bounds text_buffer, PIC-цепочка, дублирование даты, Peripheral)
+- Добиться чистой `cargo clippy` и отсутствия dead code (`--mount`, `init_memory_map`)
+- Повысить полноту DOS API: AH=39h/3Ah/59h, EXEC AL=01h/03h, AH=48h BX=0, INT 33h (мышь)
 - BAT: CALL :label, FOR, `errorlevel` как переменная
-- Тесты: минимальное покрытие `bus`/`dos`, регрессия x86 в CI
+- x86: BSF/BSR, IMUL 0F AF; тесты в `bus`
 - EXEC: обнуление Entry-регистров ребёнка (#33), учёт e_maxep (#35)
 
-Выход: все программы `test.sh` проходят, clippy чист, ERRORS.md содержит только TODO-пункты без CRITICAL.
+Выход: все программы `test.sh` проходят, clippy чист, ERRORS.md содержит только TODO-пункты без CRITICAL/HIGH.
 
 ### Этап 2 — «Играбельность»
 
@@ -101,6 +101,7 @@ PIC/PIT → реальное железо (VGA-тайминги, прерыва�
 - PC Speaker + SB16 (DSP) через CPAL
 - INT 10h/AH=0Eh в Mode 13h; доводка CRTC/планарной точности по DOSBox
 - DOS API «остатки»: IOCTL, LFN, extended error, MKDIR/RMDIR
+- x87 трансцендентные + #NM для приложений с плавающей точкой
 - Поиск и фикс расхождений на X-COM (geoscape + tactical), Biing! — пофайловый разбор полёта
 - Разбиение `DosSystem` на модули (EXEC уже в `process.rs`)
 
@@ -133,7 +134,7 @@ PIC/PIT → реальное железо (VGA-тайминги, прерыва�
 
 - **Точность**: 100% целевых программ из `test.sh` + эталонный пул игр проходят без падений и зависаний; расхождение в кадре — только в известных лимитах (звук, тайминги)
 - **Качество**: `cargo clippy` без предупреждений, `#![allow(dead_code)]` удалён, `docs/` синхронизированы (проверяется grep-скриптом)
-- **Покрытие**: тесты на каждый исправляемый баг (регрессия); доля новых тестов в diff при внесении фич — растёт
+- **Покрытие**: тесты на каждый исправляемый баг (регрессия); x86 56 интеграционных + 199 юнит, dos 14 интеграционных + 6 юнит, emu_diag 5, bus 0 → цель ≥ 1 у bus
 - **Процесс**: каждый PR/коммит проходит build+test+clippy; ERRORS.md не содержит пунктов без владельца и версии фикса
 
 ## Взаимосвязь с документами

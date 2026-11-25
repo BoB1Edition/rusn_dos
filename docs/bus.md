@@ -191,18 +191,19 @@ MMIO (video):
 Методы:
 
 - `request_irq(irq)` — установить флаг запроса.
-- `get_next_interrupt()` — взять следующий вектор (IRQ0→INT 08h).
+- `get_next_interrupt()` — взять следующий вектор (IRQ0→INT 08h). **Dead code:** нигде не вызывается (таймер доставляет INT 08h напрямую через `raise_interrupt`), см. ERRORS.md #4.
 - `acknowledge()` — EOI.
 
 ### PIT (8253)
 
 Три канала, заглушка на wall-clock:
 
-- `channel_0/1/2: u16` — значения каналов (регистры-заглушки).
-- `tick()` — всегда возвращает `true` (IRQ).
-- `port_read(0x40–0x42)` — младший байт значения канала.
-- `port_write(0x40–0x42)` — запись канала (старший/младший байт без режимных разрядов).
-- Реальные счётчики и режимы 8253 не эмулируются — IRQ0 выставляется на wall-clock в `DosSystem::tick_timer()` (~54ms).
+- `channel_0/1/2: u16`, `control: u8`, `clock_ticks: u64`, `initialized: bool` — регистры-заглушки.
+- `tick()` — инкрементирует счётчик, возвращает `true` (сигнал IRQ упрощён).
+- `port_read(0x40–0x42)` — младший байт wall-clock ms (& 0xFF), НЕ счётчик.
+- `port_write(0x40–0x42)` — запись канала (без режимных разрядов).
+- `port_write(0x43)` — декодирует SC/Mode/RW; `initialized=true` для rate generator (sc=0, mode=2, rw=3).
+- Реальные счётчики/режимы 8253 не эмулируются — IRQ0 выставляется на wall-clock в `DosSystem::tick_timer()` (~54ms).
 
 ### Keyboard (8042)
 
@@ -225,8 +226,8 @@ MMIO (video):
 
 - Текстовый режим 80x25 (640×400).
 - Mode 13h (320×200×8, 256 цветов).
-- Планарные режимы: Mode 0Dh (320×200×16), 0Eh (640×200×16), 10h (640×350×16), 12h (640×480×16).
-- VBE (VESA BIOS Extensions): Mode 101h (640×480×256), 103h (800×600×256), 105h (1024×768×256), 112h (24-bit). LFB на 0xE0000000.
+- Планарные режимы: Mode 0Dh (320×200×16), 0Eh (640×200×16), 10h (640×350×16), 12h (640×480×16) — write modes 0–3, read modes 0/1 (color compare), bit mask, ALU, latches.
+- VBE (VESA BIOS Extensions): Mode 101h (640×480×256), 103h (800×600×256), 105h (1024×768×256), 112h (640×480×24-bit). LFB на 0xE0000000 (1024×768, 1MB), VBE ROM на 0xFE000 (512B), banking через окно A0000.
 - DAC 18-bit палитра (256 цветов, 6 бит на канал).
 - VGA Sequencer (0x3C4/0x3C5): маппинг страниц, режимы.
 - VGA Graphics Controller (0x3CE/0x3CF): режимы чтения 0/1, записи 0–3, bit mask, ALU.
