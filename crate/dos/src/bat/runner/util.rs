@@ -1,4 +1,4 @@
-// Ver: 1 File: crate/dos/src/bat/runner/util.rs
+// Ver: 2 File: crate/dos/src/bat/runner/util.rs
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -90,25 +90,6 @@ pub(crate) fn expand(line: &str, state: &ShellState, params: &[String]) -> Strin
         i += 1;
     }
     out
-}
-
-pub(crate) fn split_dir_name(p: &str) -> (String, String) {
-    match p.rsplit_once(['\\', '/']) {
-        Some((d, n)) => (d.to_string(), n.to_string()),
-        None => (String::new(), p.to_string()),
-    }
-}
-
-pub(crate) fn join_dos(base: &str, extra: &str) -> String {
-    let mut v: Vec<&str> = Vec::new();
-    for part in [base, extra] {
-        for c in part.split(['\\', '/']) {
-            if !c.is_empty() {
-                v.push(c);
-            }
-        }
-    }
-    v.join("\\")
 }
 
 /// Регистронезависимый поиск файла в каталоге хоста.
