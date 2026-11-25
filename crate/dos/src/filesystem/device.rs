@@ -1,4 +1,4 @@
-// Ver: 3 File: crate/dos/src/filesystem/device.rs
+// Ver: 4 File: crate/dos/src/filesystem/device.rs
 
 use std::fs::{File as StdFile, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
@@ -64,7 +64,6 @@ impl super::FileSystem {
 
         let file = match access_mode {
             0 => StdFile::open(&local_path),
-            // Б174: было .create(true).truncate(true) — OPEN уничтожал файл.
             1 => OpenOptions::new().write(true).open(&local_path),
             _ => OpenOptions::new().read(true).write(true).open(&local_path),
         }
@@ -92,7 +91,7 @@ impl super::FileSystem {
             log::info!("Created virtual device: {:?}", device);
             return Ok(handle);
         }
-        let local_path = self.resolve_path(dos_path)?;
+        let local_path = self.resolve_path_for_create(dos_path)?;
         if self.write_denied(&local_path, self.current_drive) {
             return Err(format!("Access denied (read-only): {}", dos_path));
         }

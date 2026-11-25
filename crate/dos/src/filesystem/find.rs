@@ -1,4 +1,4 @@
-// Ver: 1 File: crate/dos/src/filesystem/find.rs
+// Ver: 3 File: crate/dos/src/filesystem/find.rs
 
 use std::fs;
 
@@ -60,29 +60,32 @@ impl FileSystem {
                 Some(d) => d,
                 None => continue,
             };
-            let mut dir_path = driver.root_path.clone();
-            if !from_search {
-                // старое поведение для явных/относительных путей
-                let current_dir = self
-                    .current_directories
-                    .get(&drv)
-                    .map(|s| s.as_str())
-                    .unwrap_or("");
-                if !is_absolute && !current_dir.is_empty() {
-                    dir_path.push(current_dir);
+            let dir_path = {
+                let cwd = if from_search || is_absolute {
+                    ""
+                } else {
+                    self.current_directories
+                        .get(&drv)
+                        .map(|s| s.as_str())
+                        .unwrap_or("")
+                };
+                let base: Vec<&str> = cwd
+                    .split(['\\', '/'])
+                    .filter(|c| !c.is_empty() && *c != ".")
+                    .collect();
+                let comp_refs: Vec<&str> = comps.iter().map(|s| s.as_str()).collect();
+                match super::path::walk(
+                    &driver.root_path,
+                    &base,
+                    &comp_refs,
+                    super::path::LastComponent::MustExist,
+                ) {
+                    Ok(p) => p,
+                    Err(_) => continue,
                 }
-            }
-            for comp in &comps {
-                match comp.as_str() {
-                    "" | "." => continue,
-                    ".." => {
-                        dir_path.pop();
-                    }
-                    _ => dir_path.push(comp),
-                }
-            }
-            if !dir_path.exists() || !dir_path.is_dir() {
-                continue; // каталога нет — пробуем следующего кандидата
+            };
+            if !dir_path.is_dir() {
+                continue;
             }
             let mut entries = Vec::new();
             if let Ok(read_dir) = fs::read_dir(&dir_path) {

@@ -1,6 +1,5 @@
 // Ver: 1 File: ./src/main.rs
 use clap::{Parser, Subcommand};
-use log::info;
 use std::{env, error::Error, path::PathBuf};
 mod app;
 mod stdin_bridge;

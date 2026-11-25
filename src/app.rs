@@ -1,4 +1,4 @@
-// Ver: 1 File: ./src/app.rs
+// Ver: 4 File: ./src/app.rs
 use bus::Display;
 use bus::peripherals::keyboard::Keyboard;
 use config::{self, Config, File};
@@ -88,31 +88,16 @@ impl App {
         (drive, dir)
     }
 
-    /// Трансляция DOS-пути в host-путь через смонтированные диски.
-    fn dos_path_to_host(&self, dos: &str) -> Option<PathBuf> {
-        let normalized = dos.replace('/', "\\");
-        if !(normalized.len() >= 2 && normalized.chars().nth(1) == Some(':')) {
-            return None;
-        }
-        let letter = normalized.chars().next().unwrap().to_ascii_uppercase();
+    fn dos_path_to_host(&self, dos_path: &str) -> Option<PathBuf> {
+        use dos::filesystem::path::{LastComponent, split, walk};
+        let p = split(dos_path);
+        let letter = p.drive?; // только пути с явным диском
         let cfg = self
             .drivers
             .iter()
             .find(|d| d.letter.chars().next().map(|c| c.to_ascii_uppercase()) == Some(letter))?;
-        let mut host = PathBuf::from(&cfg.path);
-        for comp in normalized[2..].split('\\').filter(|s| !s.is_empty()) {
-            let direct = host.join(comp);
-            if direct.exists() {
-                host = direct;
-            } else {
-                let rd = std::fs::read_dir(&host).ok()?;
-                let found = rd
-                    .flatten()
-                    .find(|e| e.file_name().to_string_lossy().eq_ignore_ascii_case(comp))?;
-                host = found.path();
-            }
-        }
-        Some(host)
+        let root = PathBuf::from(&cfg.path);
+        walk(&root, &[], &p.comps, LastComponent::MustExist).ok()
     }
 
     fn join_ci(dir: &Path, name: &str) -> Option<PathBuf> {
@@ -199,17 +184,27 @@ impl App {
 
         for (letter, dos_dir) in self.environment.path_entries() {
             let cfg =
-                if let Some(x) = self.drivers.iter().find(|d| {
+                match self.drivers.iter().find(|d| {
                     d.letter.chars().next().map(|c| c.to_ascii_uppercase()) == Some(letter)
                 }) {
-                    x
-                } else {
-                    continue;
+                    Some(x) => x,
+                    None => continue,
                 };
-            let mut host_dir = PathBuf::from(&cfg.path);
-            if !dos_dir.is_empty() {
-                host_dir.push(&dos_dir);
-            }
+            let root = PathBuf::from(&cfg.path);
+            // Б134: компоненты каталога, а не одна строка с '\' внутри.
+            let dir_comps: Vec<&str> = dos_dir
+                .split(['\\', '/'])
+                .filter(|c| !c.is_empty() && *c != ".")
+                .collect();
+            let host_dir = match dos::filesystem::path::walk(
+                &root,
+                &[],
+                &dir_comps,
+                dos::filesystem::path::LastComponent::MustExist,
+            ) {
+                Ok(p) => p,
+                Err(_) => continue,
+            };
             for n in &names {
                 if let Some(p) = Self::join_ci(&host_dir, n) {
                     return Some(p);
@@ -224,7 +219,10 @@ impl App {
         let canonical_program = program_path.canonicalize().ok()?;
         for driver_cfg in &self.drivers {
             let driver_path = PathBuf::from(&driver_cfg.path);
-            let canonical_driver = driver_path.canonicalize().ok()?;
+            let canonical_driver = match driver_path.canonicalize() {
+                Ok(p) => p,
+                Err(_) => continue, // было .ok()? — рвало всю функцию
+            };
             if canonical_program.starts_with(&canonical_driver) {
                 let rel_path = canonical_program.strip_prefix(&canonical_driver).ok()?;
                 let parent = rel_path.parent()?;
@@ -243,38 +241,6 @@ impl App {
             }
         }
         None
-    }
-
-    fn init_drivers(&self, ds: &mut DosSystem) -> Result<(), Box<dyn Error>> {
-        for driver_cfg in &self.drivers {
-            let letter = match driver_cfg
-                .letter
-                .chars()
-                .next()
-                .ok_or_else(|| format!("Invalid drive letter: {}", driver_cfg.letter))
-            {
-                Ok(x) => x,
-                Err(err) => {
-                    log::error!("letter invalid: {}", err);
-                    return Err(err.into());
-                }
-            };
-            let driver = DiskDriver {
-                letter,
-                root_path: PathBuf::from(&driver_cfg.path),
-                read_only: driver_cfg.read_only,
-            };
-            ds.filesystem
-                .add_driver(driver)
-                .map_err(|e| format!("Failed to add driver {}: {}", driver_cfg.letter, e))?;
-            log::info!(
-                "Mounted drive {}:{} (read_only={})",
-                driver_cfg.letter,
-                driver_cfg.path,
-                driver_cfg.read_only
-            );
-        }
-        Ok(())
     }
 
     fn setup_program_directory(

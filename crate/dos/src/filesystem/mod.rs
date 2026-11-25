@@ -1,10 +1,10 @@
-// Ver: 1 File: crate/dos/src/filesystem/mod.rs
+// Ver: 2 File: crate/dos/src/filesystem/mod.rs
 use bus::Machine;
 use std::{collections::HashMap, fs, path::PathBuf};
 
 mod device;
 mod find;
-mod path;
+pub mod path;
 mod search;
 mod types;
 
@@ -112,6 +112,10 @@ impl FileSystem {
 
     pub fn resolve_path(&self, dos_path: &str) -> Result<PathBuf, String> {
         path::resolve_path(self, dos_path)
+    }
+
+    pub fn resolve_path_for_create(&self, dos_path: &str) -> Result<PathBuf, String> {
+        path::resolve_path_for_create(self, dos_path)
     }
 
     pub fn is_read_only(&self, drive_letter: char) -> bool {

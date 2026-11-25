@@ -1,8 +1,8 @@
-// Ver: 1 File: crate/dos/src/bat/runner/resolve.rs
+// Ver: 4 File: crate/dos/src/bat/runner/resolve.rs
 
 use std::path::PathBuf;
 
-use super::util::{find_ci, join_dos, split_dir_name};
+use super::util::find_ci;
 
 impl super::Runner {
     pub(crate) fn path_entries(&self) -> Vec<(char, String)> {
@@ -34,7 +34,10 @@ impl super::Runner {
                 _ => (path.to_path_buf(), root.clone()),
             };
             if let Ok(rel) = p.strip_prefix(&r) {
-                let parent = rel.parent()?;
+                let parent = match rel.parent() {
+                    Some(p) => p,
+                    None => continue, // было rel.parent()?
+                };
                 let dos = parent
                     .to_str()?
                     .replace('/', "\\")
@@ -46,23 +49,20 @@ impl super::Runner {
         None
     }
 
-    pub(crate) fn resolve_command(&self, token: &str) -> Option<(PathBuf, bool)> {
+        pub(crate) fn resolve_command(&self, token: &str) -> Option<(PathBuf, bool)> {
+        use crate::filesystem::path::{split, walk, LastComponent};
         let clean = token.trim_matches('"');
         if clean.is_empty() {
             return None;
         }
-        // 1) отделяем префикс диска ОТ пути
-        let (drive_opt, rest_path) = if clean.len() >= 2 && clean.chars().nth(1) == Some(':') {
-            (
-                Some(clean.chars().next().unwrap().to_ascii_uppercase()),
-                &clean[2..],
-            )
-        } else {
-            (None, clean)
-        };
-        let (dirpart, namepart) = split_dir_name(rest_path);
+        let p = split(clean);
+        // последний компонент — имя, остальные — каталог
+        let (dir_comps, namepart) = p.comps.split_last().map(|(l, d)| (d, *l))?;
+        if namepart == ".." {
+            return None;
+        }
         let names: Vec<String> = if namepart.contains('.') {
-            let r = vec![namepart.clone()];
+            let r = vec![namepart.to_string()];
             r
         } else {
             let r = vec![
@@ -72,78 +72,53 @@ impl super::Runner {
             ];
             r
         };
-        // 2) базы поиска: диск-абсолют | \-абсолют | cwd+PATH
-        let bases: Vec<(char, String)> = if let Some(d) = drive_opt {
-            let r = vec![(d, String::new())];
-            r
-        } else if rest_path.starts_with('\\') || rest_path.starts_with('/') {
-            let r = vec![(self.state.current_drive, String::new())];
-            r
-        } else {
-            let mut v = vec![(
-                self.state.current_drive,
-                self.state
-                    .cwd
-                    .get(&self.state.current_drive)
-                    .cloned()
-                    .unwrap_or_default(),
-            )];
-            v.extend(self.path_entries());
-            v
+        let cwd_of = |d: char| -> Vec<String> {
+            self.state
+                .cwd
+                .get(&d)
+                .map(|s| s.as_str())
+                .unwrap_or("")
+                .split(['\\', '/'])
+                .filter(|c| !c.is_empty() && *c != ".")
+                .map(|s| s.to_string())
+                .collect()
         };
-
+        let bases: Vec<(char, Vec<String>)> = match (p.drive, p.absolute) {
+            (Some(d), true) => vec![(d, Vec::new())],
+            // Б138: "C:foo" — относительно текущего каталога диска C, а не корня.
+            (Some(d), false) => vec![(d, cwd_of(d))],
+            (None, true) => vec![(self.state.current_drive, Vec::new())],
+            (None, false) => {
+                let mut v = vec![(self.state.current_drive, cwd_of(self.state.current_drive))];
+                for (d, dir) in self.path_entries() {
+                    let comps = dir
+                        .split(['\\', '/'])
+                        .filter(|c| !c.is_empty() && *c != ".")
+                        .map(|s| s.to_string())
+                        .collect();
+                    v.push((d, comps));
+                }
+                v
+            }
+        };
         for (drive, base) in bases {
             let driver = match self.drivers.iter().find(|d| d.letter == drive) {
                 Some(d) => d,
                 None => continue,
             };
-
-            let rel_dir = join_dos(&base, &dirpart);
-
-            // 🔧 ИСПРАВЛЕНИЕ: резолвим путь к каталогу компонент за компонентом с учётом регистра
-            let mut current_host = driver.root_path.clone();
-            let mut valid_dir = true;
-            for comp in rel_dir.split(['\\', '/']) {
-                if comp.is_empty() {
-                    continue;
-                }
-                let direct = current_host.join(comp);
-                if direct.exists() {
-                    current_host = direct;
-                } else {
-                    let rd = match std::fs::read_dir(&current_host) {
-                        Ok(r) => r,
-                        Err(_) => {
-                            valid_dir = false;
-                            break;
-                        }
-                    };
-                    let found = match rd
-                        .flatten()
-                        .find(|e| e.file_name().to_string_lossy().eq_ignore_ascii_case(comp))
-                    {
-                        Some(f) => f,
-                        None => {
-                            valid_dir = false;
-                            break;
-                        }
-                    };
-                    current_host = found.path();
-                }
-            }
-            if !valid_dir {
-                continue;
-            }
-
-            let host_dir = current_host;
-
+            let base_refs: Vec<&str> = base.iter().map(|s| s.as_str()).collect();
+            let host_dir =
+                match walk(&driver.root_path, &base_refs, dir_comps, LastComponent::MustExist) {
+                    Ok(h) => h,
+                    Err(_) => continue,
+                };
             for n in &names {
-                if let Some(p) = find_ci(&host_dir, n) {
-                    let is_bat = p
+                if let Some(path) = find_ci(&host_dir, n) {
+                    let is_bat = path
                         .extension()
                         .map(|e| e.to_string_lossy().to_ascii_uppercase() == "BAT")
                         .unwrap_or(false);
-                    return Some((p, is_bat));
+                    return Some((path, is_bat));
                 }
             }
         }
@@ -151,33 +126,21 @@ impl super::Runner {
     }
 
     pub(crate) fn shell_exists(&self, dos_path: &str) -> bool {
-        let (drive, rel) = if dos_path.len() >= 2 && dos_path.chars().nth(1) == Some(':') {
-            (
-                dos_path.chars().next().unwrap().to_ascii_uppercase(),
-                dos_path[2..].to_string(),
-            )
-        } else {
-            (
-                self.state.current_drive,
-                join_dos(
-                    self.state
-                        .cwd
-                        .get(&self.state.current_drive)
-                        .map(|s| s.as_str())
-                        .unwrap_or(""),
-                    dos_path,
-                ),
-            )
-        };
+        use crate::filesystem::path::{LastComponent, split, walk};
+        let p = split(dos_path);
+        let drive = p.drive.unwrap_or(self.state.current_drive);
         let driver = match self.drivers.iter().find(|d| d.letter == drive) {
             Some(d) => d,
             None => return false,
         };
-        let mut host = driver.root_path.clone();
-        let rel = rel.trim_start_matches(['\\', '/']);
-        if !rel.is_empty() {
-            host.push(rel);
-        }
-        host.exists()
+        let cwd = self.state.cwd.get(&drive).map(|s| s.as_str()).unwrap_or("");
+        let base: Vec<&str> = if p.absolute {
+            Vec::new()
+        } else {
+            cwd.split(['\\', '/'])
+                .filter(|c| !c.is_empty() && *c != ".")
+                .collect()
+        };
+        walk(&driver.root_path, &base, &p.comps, LastComponent::MustExist).is_ok()
     }
 }

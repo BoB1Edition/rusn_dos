@@ -1,4 +1,4 @@
-// Ver: 2 File: crate/dos/src/process.rs
+// Ver: 3 File: crate/dos/src/process.rs
 use crate::system::ConsoleInputState;
 use x86::tracer::Tracer;
 
@@ -126,7 +126,7 @@ impl ProcessManager {
         sys.cpu.stop = None;
         sys.cpu.pending_interrupt = None;
         sys.cpu.prefixes.clear();
-        sys.cpu.inhibit_interrupts = false;
+        sys.cpu.reset_interrupt_shadow();
         sys.suspended = None;
         sys.console_input = ConsoleInputState::default();
 
@@ -160,7 +160,7 @@ impl ProcessManager {
             sys.cpu.halted = false;
             sys.cpu.pending_interrupt = None;
             sys.cpu.prefixes.clear();
-            sys.cpu.inhibit_interrupts = false;
+            sys.cpu.reset_interrupt_shadow();
 
             sys.dta_segment = snap.dta_segment;
             sys.dta_offset = snap.dta_offset;

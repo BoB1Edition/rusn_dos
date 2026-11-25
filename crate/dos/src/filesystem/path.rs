@@ -1,59 +1,139 @@
-// Ver: 1 File: crate/dos/src/filesystem/path.rs
+// Ver: 3 File: crate/dos/src/filesystem/path.rs
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
 
-use std::path::PathBuf;
-
-use super::FileSystem;
 use super::types::DeviceKind;
+use super::FileSystem;
 
-/// Преобразует DOS-путь в путь хоста с учётом текущего каталога диска.
-pub(super) fn resolve_path(fs: &FileSystem, dos_path: &str) -> Result<PathBuf, String> {
-    let dos_path = dos_path.trim();
-    if dos_path.is_empty() {
-        return Err("Empty path".to_string());
+/// Политика для последнего компонента пути.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum LastComponent {
+    /// Все компоненты обязаны существовать (open existing, chdir, find, delete).
+    MustExist,
+    /// Последний может отсутствовать (create/new file).
+    MayBeMissing,
+}
+
+/// Разобранный DOS-путь. Разделители `\` и `/` равноправны.
+pub struct DosPath<'a> {
+    pub drive: Option<char>, // None => текущий диск
+    pub comps: Vec<&'a str>, // без пустых и "."
+    pub absolute: bool,      // разделитель сразу после диска / в начале
+}
+
+pub fn split(dos_path: &str) -> DosPath<'_> {
+    let s = dos_path.trim();
+    let b = s.as_bytes();
+    // b[1] == b':' гарантирует границу символа на индексе 2
+    let (drive, rest) = if b.len() >= 2 && b[1] == b':' && b[0].is_ascii_alphabetic() {
+        (Some((b[0] as char).to_ascii_uppercase()), &s[2..])
+    } else {
+        (None, s)
+    };
+    let absolute = rest.starts_with('\\') || rest.starts_with('/');
+    let comps = rest
+        .split(['\\', '/'])
+        .filter(|c| !c.is_empty() && *c != ".")
+        .collect();
+    DosPath { drive, comps, absolute }
+}
+
+/// Поиск имени в каталоге хоста без учёта регистра.
+/// Быстрый путь — точное совпадение; read_dir только при промахе.
+fn lookup_ci(dir: &Path, name: &str) -> Option<OsString> {
+    if dir.join(name).exists() {
+        return Some(OsString::from(name));
     }
-    // 1. Определяем букву диска и относительную часть
-    let (drive_letter, relative_path) =
-        if dos_path.len() >= 2 && dos_path.chars().nth(1) == Some(':') {
-            let d = dos_path.chars().next().unwrap().to_ascii_uppercase();
-            (d, &dos_path[2..])
-        } else {
-            (fs.current_drive, dos_path)
-        };
-    let driver = fs
-        .drivers
-        .get(&drive_letter)
-        .ok_or_else(|| format!("Drive {} not configured", drive_letter))?;
-    let current_dir = fs
-        .current_directories
-        .get(&drive_letter)
-        .map(|s| s.as_str())
-        .unwrap_or("");
-    let is_absolute = relative_path.starts_with('\\') || relative_path.starts_with('/');
-    let path_str = relative_path.trim_start_matches(['\\', '/']);
-    let mut local_path = driver.root_path.clone();
-    if !is_absolute && !current_dir.is_empty() {
-        local_path.push(current_dir);
-    }
-    let normalized = path_str.replace('\\', "/");
-    for component in normalized.split('/') {
-        match component {
-            "" | "." => continue,
-            ".." => {
-                if local_path == driver.root_path {
-                    return Err(format!("Path traversal blocked: {}", dos_path));
-                }
-                local_path.pop();
-            }
-            _ => local_path.push(component),
+    let rd = std::fs::read_dir(dir).ok()?;
+    for ent in rd.flatten() {
+        if ent.file_name().to_string_lossy().eq_ignore_ascii_case(name) {
+            return Some(ent.file_name());
         }
     }
+    None
+}
 
-    Ok(local_path)
+fn step(cur: &mut PathBuf, depth: &mut usize, comp: &str, may_missing: bool) -> Result<(), String> {
+    match comp {
+        "" | "." => Ok(()),
+        // Б145: кламп счётчиком глубины, без сравнения PathBuf и без ошибки.
+        ".." => {
+            if *depth > 0 {
+                cur.pop();
+                *depth -= 1;
+            }
+            Ok(())
+        }
+        name => match lookup_ci(cur, name) {
+            Some(real) => {
+                cur.push(real);
+                *depth += 1;
+                Ok(())
+            }
+            None if may_missing => {
+                cur.push(name);
+                *depth += 1;
+                Ok(())
+            }
+            None => Err(format!("Path not found: {}", name)),
+        },
+    }
+}
+
+/// Единый переход по каталогам хоста.
+/// `base` — компоненты текущего каталога диска (пусто для абсолютного пути).
+/// Б143: base подаётся ПОКОМПОНЕНТНО, а не одной строкой с `\`.
+/// Б144: каждый компонент ищется без учёта регистра.
+pub fn walk(
+    root: &Path,
+    base: &[&str],
+    comps: &[&str],
+    last: LastComponent,
+) -> Result<PathBuf, String> {
+    let mut cur = root.to_path_buf();
+    let mut depth = 0usize;
+    for c in base {
+        step(&mut cur, &mut depth, c, false)?;
+    }
+    let n = comps.len();
+    for (i, c) in comps.iter().enumerate() {
+        let may_missing = last == LastComponent::MayBeMissing && i + 1 == n;
+        step(&mut cur, &mut depth, c, may_missing)?;
+    }
+    Ok(cur)
+}
+
+fn resolve(fs: &FileSystem, dos_path: &str, last: LastComponent) -> Result<PathBuf, String> {
+    if dos_path.trim().is_empty() {
+        return Err("Empty path".to_string());
+    }
+    let p = split(dos_path);
+    let drive = p.drive.unwrap_or(fs.current_drive);
+    let driver = fs
+        .drivers
+        .get(&drive)
+        .ok_or_else(|| format!("Drive {} not configured", drive))?;
+
+    let cwd = fs.current_directories.get(&drive).map(|s| s.as_str()).unwrap_or("");
+    let base: Vec<&str> = if p.absolute {
+        Vec::new()
+    } else {
+        cwd.split(['\\', '/']).filter(|c| !c.is_empty() && *c != ".").collect()
+    };
+
+    walk(&driver.root_path, &base, &p.comps, last)
+}
+
+pub(super) fn resolve_path(fs: &FileSystem, dos_path: &str) -> Result<PathBuf, String> {
+    resolve(fs, dos_path, LastComponent::MustExist)
+}
+
+pub(super) fn resolve_path_for_create(fs: &FileSystem, dos_path: &str) -> Result<PathBuf, String> {
+    resolve(fs, dos_path, LastComponent::MayBeMissing)
 }
 
 /// Разрешает имя DOS-устройства (CON, NUL, PRN, AUX, COMx, LPTx, CLOCK$, EMMXXXX0).
 pub fn resolve_device(dos_path: &str) -> Option<DeviceKind> {
-    // 1. Отбрасываем префикс диска: "C:\DIR\CON.TXT" -> "\DIR\CON.TXT"
     let path = if dos_path.len() >= 2
         && dos_path.as_bytes()[1] == b':'
         && dos_path.as_bytes()[0].is_ascii_alphabetic()
@@ -66,7 +146,6 @@ pub fn resolve_device(dos_path: &str) -> Option<DeviceKind> {
     let raw = name.split('.').next().unwrap_or("");
     let base = raw.trim_end().to_ascii_uppercase();
     let base = base.trim_end_matches(':');
-
     match base {
         "CON" => Some(DeviceKind::Con),
         "NUL" => Some(DeviceKind::Nul),
@@ -92,4 +171,18 @@ fn parse_port(s: &str) -> Option<u8> {
     }
     let n: u8 = s.parse().ok()?;
     if (1..=4).contains(&n) { Some(n) } else { None }
+}
+
+pub fn normalize_dos(base: &[&str], comps: &[&str]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for c in base.iter().chain(comps.iter()) {
+        match *c {
+            "" | "." => {}
+            ".." => {
+                out.pop(); // pop на пустом = no-op → кламп к корню
+            }
+            name => out.push(name.to_string()),
+        }
+    }
+    out
 }

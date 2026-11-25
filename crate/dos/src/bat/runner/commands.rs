@@ -1,4 +1,4 @@
-// Ver: 2 File: crate/dos/src/bat/runner/commands.rs
+// Ver: 3 File: crate/dos/src/bat/runner/commands.rs
 
 use std::collections::HashMap;
 use std::io::Write;
@@ -35,6 +35,7 @@ impl super::Runner {
     }
 
     pub(crate) fn cmd_cd(&mut self, rest: &str) {
+        use crate::filesystem::path::{LastComponent, normalize_dos, split, walk};
         let arg = rest.trim();
         if arg.is_empty() {
             let d = self.state.current_drive;
@@ -42,47 +43,33 @@ impl super::Runner {
             shell_print(&format!("{}:\\{}", d, dir));
             return;
         }
-        let (drive, pathpart) = if arg.len() >= 2 && arg.chars().nth(1) == Some(':') {
-            (
-                arg.chars().next().unwrap().to_ascii_uppercase(),
-                arg[2..].to_string(),
-            )
-        } else {
-            (self.state.current_drive, arg.to_string())
-        };
-        if !self.drivers.iter().any(|x| x.letter == drive) {
-            shell_print("Invalid drive specification");
-            return;
-        }
-        let base = if pathpart.starts_with('\\') || pathpart.starts_with('/') {
-            String::new()
-        } else {
-            self.state.cwd.get(&drive).cloned().unwrap_or_default()
-        };
-        let mut comps: Vec<String> = base
-            .split('\\')
-            .filter(|s| !s.is_empty())
-            .map(|s| s.to_string())
-            .collect();
-        for c in pathpart.split(['\\', '/']) {
-            match c {
-                "" | "." => continue,
-                ".." => {
-                    comps.pop();
-                }
-                _ => comps.push(c.to_string()),
+        let p = split(arg);
+        let drive = p.drive.unwrap_or(self.state.current_drive);
+        let driver = match self.drivers.iter().find(|d| d.letter == drive) {
+            Some(d) => d,
+            None => {
+                shell_print("Invalid drive specification");
+                return;
             }
-        }
-        let rel = comps.join("\\");
-        let driver = self.drivers.iter().find(|d| d.letter == drive).unwrap();
-        let mut host = driver.root_path.clone();
-        if !rel.is_empty() {
-            host.push(&rel);
-        }
-        if !host.is_dir() {
+        };
+        let cwd = self.state.cwd.get(&drive).map(|s| s.as_str()).unwrap_or("");
+        let base: Vec<&str> = if p.absolute {
+            Vec::new()
+        } else {
+            cwd.split(['\\', '/'])
+                .filter(|c| !c.is_empty() && *c != ".")
+                .collect()
+        };
+        // Б133a: валидация на хосте покомпонентно + CI, а не push("A\\B").
+        let ok = walk(&driver.root_path, &base, &p.comps, LastComponent::MustExist)
+            .map(|h| h.is_dir())
+            .unwrap_or(false);
+        if !ok {
             shell_print("Invalid directory");
             return;
         }
+        // Q110=A: cwd храним в DOS-виде, регистр как ввёл пользователь.
+        let rel = normalize_dos(&base, &p.comps).join("\\");
         log::debug!("pwd change {}:\\{}", drive, rel);
         self.state.cwd.insert(drive, rel);
     }

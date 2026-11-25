@@ -26,7 +26,6 @@ impl ComLoader {
         args: Vec<String>,
     ) -> Result<DosSystem, Box<dyn std::error::Error>> {
         const PSP_SEGMENT: u16 = 0x1000;
-        const ENV_SEGMENT: u16 = PSP_SEGMENT - 0x10;
         const CODE_OFFSET: u16 = 0x0100;
         const STACK_TOP: u16 = 0xFFFE;
         let mut machine = Motherboard::new(DOS_MEMORY_SIZE);

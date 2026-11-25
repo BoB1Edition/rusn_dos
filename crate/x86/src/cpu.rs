@@ -1,4 +1,4 @@
-// Ver: 3 File: ./crate/x86/src/cpu.rs
+// Ver: 4 File: ./crate/x86/src/cpu.rs
 use crate::fpu::FpuState;
 use crate::tracer::{FileTracer, Tracer};
 use crate::{registers::Registers, tracer::NullTracer};
@@ -27,6 +27,7 @@ pub struct X86Cpu {
     pub prefixes: PrefixState,
     pub halted: bool,
     pub inhibit_interrupts: bool,
+    intr_shadow_arm: bool,
     pub pending_interrupt: Option<u8>,
     pub gdtr_limit: u16,
     pub gdtr_base: u32,
@@ -56,6 +57,7 @@ impl X86Cpu {
             prefixes: PrefixState::default(),
             halted: false,
             inhibit_interrupts: false,
+            intr_shadow_arm: false,
             pending_interrupt: None,
             gdtr_limit: 0xFFFF,
             gdtr_base: 0,
@@ -190,9 +192,8 @@ impl Cpu for X86Cpu {
                 }
             }
         }
-        if self.inhibit_interrupts {
-            self.inhibit_interrupts = false;
-        }
+        self.inhibit_interrupts = self.intr_shadow_arm;
+        self.intr_shadow_arm = false;
     }
 
     fn is_halted(&self) -> bool {
@@ -207,6 +208,23 @@ impl Cpu for X86Cpu {
 
 // Хелперы для чтения/записи регистров по индексу (нужны для ModRm)
 impl X86Cpu {
+
+    #[inline]
+    pub fn arm_interrupt_shadow(&mut self) {
+        self.intr_shadow_arm = true;
+    }
+
+    #[inline]
+    pub fn can_accept_intr(&self) -> bool {
+        crate::flags::test_if(self.registers.flags()) && !self.inhibit_interrupts
+    }
+
+    #[inline]
+    pub fn reset_interrupt_shadow(&mut self) {
+        self.inhibit_interrupts = false;
+        self.intr_shadow_arm = false;
+    }
+
     #[inline]
     pub fn read_reg8(&self, reg: u8) -> u8 {
         match reg {

@@ -1,4 +1,4 @@
-// Ver: 1 File: crate/x86/src/instructions/system/flags.rs
+// Ver: 2 File: crate/x86/src/instructions/system/flags.rs
 
 use crate::cpu::X86Cpu;
 use crate::flags;
@@ -44,6 +44,7 @@ pub fn sti(cpu: &mut X86Cpu, _machine: &mut dyn Machine) {
     let mut f = cpu.registers.flags();
     f |= flags::IF;
     cpu.registers.set_flags(f);
+    cpu.arm_interrupt_shadow();
 }
 
 pub fn sahf(cpu: &mut X86Cpu, _machine: &mut dyn Machine) {

@@ -76,7 +76,6 @@ impl ExeLoader {
     ) -> Result<DosSystem, Box<dyn std::error::Error>> {
         const LOAD_SEGMENT: u16 = 0x1000;
         const PSP_SEGMENT: u16 = LOAD_SEGMENT - 0x10;
-        const ENV_SEGMENT: u16 = PSP_SEGMENT - 0x10;
         let mut machine = Motherboard::new(DOS_MEMORY_SIZE);
         let env_segment =
             crate::loader::psp::build_environment_block(&mut machine, PSP_SEGMENT, env);
