@@ -1,3 +1,4 @@
+// Ver: 3 File: crate/dos/tests/find_test.rs
 
 use dos::{DiskDriver, FileSystem};
 use std::path::PathBuf;
@@ -23,9 +24,9 @@ fn fs_at(root: PathBuf) -> FileSystem {
 fn collect(fs: &mut FileSystem, path: &str, attr: u8) -> Vec<String> {
     let dta = 0x1000;
     let mut out = Vec::new();
-    if let Ok(Some(f)) = fs.find_first(path, attr, dta) {
+    if let Ok(Some((id, f))) = fs.find_first(path, attr, dta) {
         out.push(f.name_83);
-        while let Ok(Some(f)) = fs.find_next(dta) {
+        while let Ok(Some(f)) = fs.find_next(id) {
             out.push(f.name_83);
         }
     }
@@ -67,12 +68,8 @@ fn directory_attribute_is_inclusive() {
 fn subdirectory_has_dot_entries_and_zero_size() {
     let r = root("dots");
     let mut fs = fs_at(r.clone());
-    assert_eq!(
-        collect(&mut fs, "C:\\DIR1\\*.*", 0x10),
-        set(&[".", "..", "IN.TXT"])
-    );
     let dta = 0x2000;
-    let f = fs.find_first("C:\\DIR1\\*.*", 0x10, dta).unwrap().unwrap();
+    let (_id, f) = fs.find_first("C:\\DIR1\\*.*", 0x10, dta).unwrap().unwrap();
     assert_eq!(f.name_83, ".");
     assert_eq!(f.attr, 0x10);
     assert_eq!(f.size, 0, "Q125=A: размер каталога = 0");
@@ -83,10 +80,23 @@ fn subdirectory_has_dot_entries_and_zero_size() {
 fn device_findfirst_returns_attr_40() {
     let r = root("dev");
     let mut fs = fs_at(r.clone());
-    let f = fs.find_first("CON", 0, 0x3000).unwrap().unwrap();
+    let (_id, f) = fs.find_first("CON", 0, 0x3000).unwrap().unwrap();
     assert_eq!(f.name_83, "CON");
     assert_eq!(f.attr, 0x40);
     assert_eq!(f.size, 0);
     assert!(fs.find_next(0x3000).unwrap().is_none());
+    let _ = std::fs::remove_dir_all(&r);
+}
+
+#[test]
+fn trailing_separator_yields_no_more_files() {
+    let r = root("trail");
+    let mut fs = fs_at(r.clone());
+    assert!(fs.find_first("C:\\DIR1\\", 0x10, 0x4000).unwrap().is_none());
+    assert!(fs.find_first("C:\\", 0x10, 0x4000).unwrap().is_none());
+    assert_eq!(
+        collect(&mut fs, "C:\\DIR1\\*.*", 0x10),
+        set(&[".", "..", "IN.TXT"])
+    );
     let _ = std::fs::remove_dir_all(&r);
 }

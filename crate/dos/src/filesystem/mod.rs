@@ -1,4 +1,4 @@
-// Ver: 3 File: crate/dos/src/filesystem/mod.rs
+// Ver: 4 File: crate/dos/src/filesystem/mod.rs
 use bus::Machine;
 use std::{collections::HashMap, fs, path::PathBuf};
 
@@ -25,7 +25,8 @@ pub struct FileSystem {
     current_drive: char,
     open_files: HashMap<u16, FileHandle>,
     next_handle: u16,
-    search_contexts: HashMap<u32, SearchContext>,
+    search_contexts: HashMap<u16, SearchContext>,
+    next_search_id: u16,
     handle_paths: HashMap<u16, PathBuf>,
     program_drive: char,
     program_dir: String,
@@ -42,6 +43,7 @@ impl FileSystem {
             current_directories: HashMap::new(),
             current_drive: 'C',
             search_contexts: HashMap::new(),
+            next_search_id: 0,
             handle_paths: HashMap::new(),
             program_drive: 'C',
             program_dir: String::new(),

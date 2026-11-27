@@ -1,10 +1,10 @@
-// Ver: 5 File: crate/dos/src/filesystem/find.rs
+// Ver: 6 File: crate/dos/src/filesystem/find.rs
 
 use std::fs;
 use std::time::SystemTime;
 
-use super::types::{FoundFile, SearchContext, SearchHeader};
 use super::FileSystem;
+use super::types::{FoundFile, SearchContext, SearchHeader};
 
 const ATTR_HIDDEN: u8 = 0x02;
 const ATTR_SYSTEM: u8 = 0x04;
@@ -13,15 +13,43 @@ const ATTR_DIR: u8 = 0x10;
 const ATTR_ARCHIVE: u8 = 0x20;
 const ATTR_DEVICE: u8 = 0x40;
 const SPECIAL: u8 = ATTR_HIDDEN | ATTR_SYSTEM | ATTR_VOLUME | ATTR_DIR;
+const MAX_SEARCH_CONTEXTS: usize = 16;
 
 impl FileSystem {
+    /// id никогда не равен 0: нулевой DTA означает «поиск не начинался».
+    fn alloc_search_id(&mut self) -> u16 {
+        self.next_search_id = self.next_search_id.wrapping_add(1).max(1);
+        self.next_search_id
+    }
+
+    /// Один активный поиск на DTA: новый FindFirst снимает предыдущий.
+    fn drop_searches_at(&mut self, dta_addr: u32) {
+        self.search_contexts.retain(|_, c| c.dta_addr != dta_addr);
+    }
+
+    fn insert_search(&mut self, ctx: SearchContext) {
+        self.drop_searches_at(ctx.dta_addr);
+        self.search_contexts.insert(ctx.id, ctx);
+        // Страховка от роста, если программа меняет адрес DTA каждый раз.
+        if self.search_contexts.len() > MAX_SEARCH_CONTEXTS {
+            if let Some(oldest) = self
+                .search_contexts
+                .iter()
+                .min_by_key(|(_, c)| c.id)
+                .map(|(k, _)| *k)
+            {
+                self.search_contexts.remove(&oldest);
+            }
+        }
+    }
+
     /// INT 21h/AH=4Eh. `attr` — включающая маска из CX (Б156).
     pub fn find_first(
         &mut self,
         dos_path: &str,
         attr: u8,
         dta_addr: u32,
-    ) -> Result<Option<FoundFile>, String> {
+    ) -> Result<Option<(u16, FoundFile)>, String> {
         // DOS 3+: имя устройства без масок -> attr 40h, размер 0 (Б157).
         if !dos_path.contains('*') && !dos_path.contains('?') {
             if super::path::resolve_device(dos_path).is_some() {
@@ -33,33 +61,38 @@ impl FileSystem {
                     date: 0,
                     size: 0,
                 };
-                self.search_contexts.insert(
+                let id = self.alloc_search_id();
+                self.insert_search(SearchContext {
+                    id,
                     dta_addr,
-                    SearchContext {
-                        drive: drive_number(self.current_drive),
-                        template: name_fcb(&name),
-                        attr,
-                        entries: vec![found.clone()],
-                        index: 0,
-                    },
-                );
-                return Ok(Some(found));
+                    drive: drive_number(self.current_drive),
+                    template: name_fcb(&name),
+                    attr,
+                    entries: vec![found.clone()],
+                    index: 0,
+                });
+                return Ok(Some((id, found)));
             }
         }
 
-        let (drive_letter, path_part) =
-            if dos_path.len() >= 2 && dos_path.as_bytes()[1] == b':' {
-                (dos_path.as_bytes()[0].to_ascii_uppercase() as char, &dos_path[2..])
-            } else {
-                (self.current_drive, dos_path)
-            };
+        let (drive_letter, path_part) = if dos_path.len() >= 2 && dos_path.as_bytes()[1] == b':' {
+            (
+                dos_path.as_bytes()[0].to_ascii_uppercase() as char,
+                &dos_path[2..],
+            )
+        } else {
+            (self.current_drive, dos_path)
+        };
         let is_absolute = path_part.starts_with('\\') || path_part.starts_with('/');
         let normalized = path_part.replace('\\', "/");
         let trimmed = normalized.trim_start_matches('/');
         let mut parts: Vec<&str> = trimmed.split('/').collect();
         let raw_mask = parts.pop().unwrap_or("");
-        // Б162: путь с завершающим разделителем -> каталог целиком.
-        let mask = if raw_mask.is_empty() { "*.*" } else { raw_mask };
+        if raw_mask.is_empty() {
+            self.drop_searches_at(dta_addr);
+            return Ok(None);
+        }
+        let mask = raw_mask;
         let dir_comps: Vec<String> = parts
             .iter()
             .filter(|s| !s.is_empty() && **s != ".")
@@ -98,7 +131,10 @@ impl FileSystem {
                 let cwd = if from_search || is_absolute {
                     ""
                 } else {
-                    self.current_directories.get(&drv).map(|s| s.as_str()).unwrap_or("")
+                    self.current_directories
+                        .get(&drv)
+                        .map(|s| s.as_str())
+                        .unwrap_or("")
                 };
                 let base: Vec<&str> = cwd
                     .split(['\\', '/'])
@@ -174,25 +210,26 @@ impl FileSystem {
                 continue;
             }
             let first = entries[0].clone();
-            self.search_contexts.insert(
+            let id = self.alloc_search_id();
+            self.insert_search(SearchContext {
+                id,
                 dta_addr,
-                SearchContext {
-                    drive: drive_number(drv),
-                    template,
-                    attr,
-                    entries,
-                    index: 0,
-                },
-            );
-            return Ok(Some(first));
+                drive: drive_number(drv),
+                template,
+                attr,
+                entries,
+                index: 0,
+            });
+            return Ok(Some((id, first)));
         }
 
-        self.search_contexts.remove(&dta_addr);
+        self.drop_searches_at(dta_addr);
         Ok(None)
     }
 
-    pub fn find_next(&mut self, dta_addr: u32) -> Result<Option<FoundFile>, String> {
-        let (next, exhausted) = match self.search_contexts.get_mut(&dta_addr) {
+    /// FindNext по id из DTA+0D. Адрес DTA здесь не участвует (Б262).
+    pub fn find_next(&mut self, search_id: u16) -> Result<Option<FoundFile>, String> {
+        let (next, exhausted) = match self.search_contexts.get_mut(&search_id) {
             Some(ctx) => {
                 ctx.index += 1;
                 if ctx.index >= ctx.entries.len() {
@@ -204,19 +241,18 @@ impl FileSystem {
             None => return Ok(None),
         };
         if exhausted {
-            // Б163: контекст больше не нужен — освобождаем.
-            self.search_contexts.remove(&dta_addr);
+            self.search_contexts.remove(&search_id);
         }
         Ok(next)
     }
 
     /// Заголовок для DTA+00h..14h (Б182).
-    pub fn search_header(&self, dta_addr: u32) -> Option<SearchHeader> {
-        self.search_contexts.get(&dta_addr).map(|c| SearchHeader {
+    pub fn search_header(&self, search_id: u16) -> Option<SearchHeader> {
+        self.search_contexts.get(&search_id).map(|c| SearchHeader {
             drive: c.drive,
             template: c.template,
             attr: c.attr,
-            entry_index: c.index as u16,
+            search_id: c.id,
         })
     }
 
@@ -306,8 +342,8 @@ fn name_fcb(name: &str) -> [u8; 11] {
         None => (up.as_str(), ""),
     };
     let mut n = [b' '; 11];
-    copy_field(&mut n[0..8], base);   // заимствование заканчивается здесь
-    copy_field(&mut n[8..11], ext);   // ...поэтому второе легально
+    copy_field(&mut n[0..8], base); // заимствование заканчивается здесь
+    copy_field(&mut n[8..11], ext); // ...поэтому второе легально
     n
 }
 
@@ -327,7 +363,12 @@ fn dta_name(name: &str) -> String {
     };
     let b: String = b.chars().take(8).collect();
     let e: String = e.chars().take(3).collect();
-    if e.is_empty() { b } else { let r = format!("{b}.{e}"); r }
+    if e.is_empty() {
+        b
+    } else {
+        let r = format!("{b}.{e}");
+        r
+    }
 }
 
 fn device_name(dos_path: &str) -> String {
@@ -376,7 +417,16 @@ pub fn system_time_to_dos_datetime_tz(t: SystemTime, tz_offset_minutes: i32) -> 
     let dim: [i64; 12] = [
         31,
         if is_leap(year) { 29 } else { 28 },
-        31, 30, 31, 30, 31, 31, 30, 31, 30, 31,
+        31,
+        30,
+        31,
+        30,
+        31,
+        31,
+        30,
+        31,
+        30,
+        31,
     ];
     let mut month: u64 = 1;
     for &d in dim.iter() {
