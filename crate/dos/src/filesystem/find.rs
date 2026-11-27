@@ -1,48 +1,81 @@
-// Ver: 3 File: crate/dos/src/filesystem/find.rs
+// Ver: 5 File: crate/dos/src/filesystem/find.rs
 
 use std::fs;
+use std::time::SystemTime;
 
+use super::types::{FoundFile, SearchContext, SearchHeader};
 use super::FileSystem;
-use super::types::{FoundFile, SearchContext};
+
+const ATTR_HIDDEN: u8 = 0x02;
+const ATTR_SYSTEM: u8 = 0x04;
+const ATTR_VOLUME: u8 = 0x08;
+const ATTR_DIR: u8 = 0x10;
+const ATTR_ARCHIVE: u8 = 0x20;
+const ATTR_DEVICE: u8 = 0x40;
+const SPECIAL: u8 = ATTR_HIDDEN | ATTR_SYSTEM | ATTR_VOLUME | ATTR_DIR;
 
 impl FileSystem {
+    /// INT 21h/AH=4Eh. `attr` — включающая маска из CX (Б156).
     pub fn find_first(
         &mut self,
         dos_path: &str,
+        attr: u8,
         dta_addr: u32,
     ) -> Result<Option<FoundFile>, String> {
-        // --- Шаг 1: диск, путь, маска (как раньше) ---
+        // DOS 3+: имя устройства без масок -> attr 40h, размер 0 (Б157).
+        if !dos_path.contains('*') && !dos_path.contains('?') {
+            if super::path::resolve_device(dos_path).is_some() {
+                let name = device_name(dos_path);
+                let found = FoundFile {
+                    name_83: name.clone(),
+                    attr: ATTR_DEVICE,
+                    time: 0,
+                    date: 0,
+                    size: 0,
+                };
+                self.search_contexts.insert(
+                    dta_addr,
+                    SearchContext {
+                        drive: drive_number(self.current_drive),
+                        template: name_fcb(&name),
+                        attr,
+                        entries: vec![found.clone()],
+                        index: 0,
+                    },
+                );
+                return Ok(Some(found));
+            }
+        }
+
         let (drive_letter, path_part) =
-            if dos_path.len() >= 2 && dos_path.chars().nth(1) == Some(':') {
-                (
-                    dos_path.chars().next().unwrap().to_ascii_uppercase(),
-                    &dos_path[2..],
-                )
+            if dos_path.len() >= 2 && dos_path.as_bytes()[1] == b':' {
+                (dos_path.as_bytes()[0].to_ascii_uppercase() as char, &dos_path[2..])
             } else {
                 (self.current_drive, dos_path)
             };
         let is_absolute = path_part.starts_with('\\') || path_part.starts_with('/');
-        let path_str = path_part.trim_start_matches(['\\', '/']);
-        let normalized = path_str.replace('\\', "/");
-        let parts: Vec<&str> = normalized.split('/').collect();
-        let pattern = parts.last().unwrap_or(&"*").to_string();
-        let dir_comps: Vec<String> = parts[..parts.len().saturating_sub(1)]
+        let normalized = path_part.replace('\\', "/");
+        let trimmed = normalized.trim_start_matches('/');
+        let mut parts: Vec<&str> = trimmed.split('/').collect();
+        let raw_mask = parts.pop().unwrap_or("");
+        // Б162: путь с завершающим разделителем -> каталог целиком.
+        let mask = if raw_mask.is_empty() { "*.*" } else { raw_mask };
+        let dir_comps: Vec<String> = parts
             .iter()
+            .filter(|s| !s.is_empty() && **s != ".")
             .map(|s| s.to_string())
             .collect();
 
-        // --- Шаг 2: «голая» маска -> перебор каталогов поиска, иначе один каталог ---
         let bare = !(dos_path.contains('\\')
             || dos_path.contains('/')
-            || (dos_path.len() >= 2 && dos_path.chars().nth(1) == Some(':')));
+            || (dos_path.len() >= 2 && dos_path.as_bytes()[1] == b':'));
 
-        // (диск, компоненты каталога, признак «из search_candidates»)
         let candidates: Vec<(char, Vec<String>, bool)> = if bare {
             self.search_candidates()
                 .into_iter()
                 .map(|(d, dir)| {
                     let comps = dir
-                        .split('\\')
+                        .split(['\\', '/'])
                         .filter(|s| !s.is_empty())
                         .map(|s| s.to_string())
                         .collect();
@@ -50,11 +83,12 @@ impl FileSystem {
                 })
                 .collect()
         } else {
-            let c = vec![(drive_letter, dir_comps, false)];
-            c
+            let r = vec![(drive_letter, dir_comps, false)];
+            r
         };
 
-        // --- Шаг 3: первый каталог с совпадениями побеждает ---
+        let template = make_template(mask);
+
         for (drv, comps, from_search) in candidates {
             let driver = match self.drivers.get(&drv) {
                 Some(d) => d,
@@ -64,10 +98,7 @@ impl FileSystem {
                 let cwd = if from_search || is_absolute {
                     ""
                 } else {
-                    self.current_directories
-                        .get(&drv)
-                        .map(|s| s.as_str())
-                        .unwrap_or("")
+                    self.current_directories.get(&drv).map(|s| s.as_str()).unwrap_or("")
                 };
                 let base: Vec<&str> = cwd
                     .split(['\\', '/'])
@@ -87,162 +118,341 @@ impl FileSystem {
             if !dir_path.is_dir() {
                 continue;
             }
-            let mut entries = Vec::new();
-            if let Ok(read_dir) = fs::read_dir(&dir_path) {
-                for entry in read_dir.flatten() {
-                    let name = entry.file_name().to_string_lossy().to_uppercase();
-                    if match_pattern(&name, &pattern.to_uppercase()) {
-                        entries.push(entry);
+
+            let mut entries: Vec<FoundFile> = Vec::new();
+
+            // "." и ".." есть в любом каталоге, кроме корня тома.
+            if attr & ATTR_DIR != 0 && dir_path != driver.root_path {
+                let (date, time) = fs::metadata(&dir_path)
+                    .ok()
+                    .and_then(|m| m.modified().ok())
+                    .map(|t| self.dos_datetime(t))
+                    .unwrap_or((0, 0));
+                for dot in [".", ".."] {
+                    if fcb_match(&name_fcb(dot), &template) {
+                        entries.push(FoundFile {
+                            name_83: dot.to_string(),
+                            attr: ATTR_DIR,
+                            time,
+                            date,
+                            size: 0, // Q125=A: размер каталога = 0
+                        });
                     }
                 }
             }
-            if entries.is_empty() {
-                continue; // в этом каталоге совпадений нет — пробуем дальше
+
+            if let Ok(read_dir) = fs::read_dir(&dir_path) {
+                for entry in read_dir.flatten() {
+                    let raw = entry.file_name().to_string_lossy().to_uppercase();
+                    if !fcb_match(&name_fcb(&raw), &template) {
+                        continue;
+                    }
+                    let md = match entry.metadata() {
+                        Ok(m) => m,
+                        Err(_) => continue,
+                    };
+                    let a = host_attr(&raw, &md);
+                    if !attr_ok(a, attr) {
+                        continue;
+                    }
+                    let (date, time) = md
+                        .modified()
+                        .ok()
+                        .map(|t| self.dos_datetime(t))
+                        .unwrap_or((0, 0));
+                    entries.push(FoundFile {
+                        name_83: dta_name(&raw),
+                        attr: a,
+                        time,
+                        date,
+                        size: if md.is_dir() { 0 } else { md.len() as u32 },
+                    });
+                }
             }
-            self.search_contexts
-                .insert(dta_addr, SearchContext { entries, index: 0 });
-            return self.get_found_file(dta_addr, 0);
+
+            if entries.is_empty() {
+                continue;
+            }
+            let first = entries[0].clone();
+            self.search_contexts.insert(
+                dta_addr,
+                SearchContext {
+                    drive: drive_number(drv),
+                    template,
+                    attr,
+                    entries,
+                    index: 0,
+                },
+            );
+            return Ok(Some(first));
         }
+
         self.search_contexts.remove(&dta_addr);
         Ok(None)
     }
 
     pub fn find_next(&mut self, dta_addr: u32) -> Result<Option<FoundFile>, String> {
-        let next_index = if let Some(ctx) = self.search_contexts.get_mut(&dta_addr) {
-            ctx.index += 1;
-            if ctx.index >= ctx.entries.len() {
-                return Ok(None);
-            }
-            ctx.index // Возвращаем значение из блока
-        } else {
-            return Ok(None);
-        };
-        self.get_found_file(dta_addr, next_index)
-    }
-
-    fn get_found_file(&self, dta_addr: u32, index: usize) -> Result<Option<FoundFile>, String> {
-        let ctx = self.search_contexts.get(&dta_addr).ok_or("Context lost")?;
-        if index >= ctx.entries.len() {
-            return Ok(None);
-        }
-        let entry = &ctx.entries[index];
-        let metadata = entry.metadata().map_err(|e| e.to_string())?;
-
-        let name = entry.file_name().to_string_lossy().to_uppercase();
-        let name_83 = format_83(&name);
-        let (date, time) = metadata
-            .modified()
-            .ok()
-            .map(system_time_to_dos_datetime)
-            .unwrap_or((0, 0));
-
-        Ok(Some(FoundFile {
-            name_83,
-            attr: if metadata.is_dir() { 0x10 } else { 0x20 }, // 0x10 = Directory, 0x20 = Archive
-            time,
-            date,
-            size: metadata.len() as u32,
-        }))
-    }
-}
-
-fn match_pattern(name: &str, pattern: &str) -> bool {
-    let n: Vec<char> = name.chars().collect();
-    let p: Vec<char> = pattern.chars().collect();
-
-    fn matches(n: &[char], p: &[char]) -> bool {
-        if p.is_empty() {
-            return n.is_empty();
-        }
-        if p[0] == '*' {
-            for i in 0..=n.len() {
-                if matches(&n[i..], &p[1..]) {
-                    return true;
+        let (next, exhausted) = match self.search_contexts.get_mut(&dta_addr) {
+            Some(ctx) => {
+                ctx.index += 1;
+                if ctx.index >= ctx.entries.len() {
+                    (None, true)
+                } else {
+                    (Some(ctx.entries[ctx.index].clone()), false)
                 }
             }
-            false
-        } else if p[0] == '?' {
-            if n.is_empty() {
-                false
-            } else {
-                matches(&n[1..], &p[1..])
-            }
-        } else if n.is_empty() {
-            false
-        } else if n[0].eq_ignore_ascii_case(&p[0]) {
-            matches(&n[1..], &p[1..])
-        } else {
-            false
+            None => return Ok(None),
+        };
+        if exhausted {
+            // Б163: контекст больше не нужен — освобождаем.
+            self.search_contexts.remove(&dta_addr);
         }
+        Ok(next)
     }
-    matches(&n, &p)
+
+    /// Заголовок для DTA+00h..14h (Б182).
+    pub fn search_header(&self, dta_addr: u32) -> Option<SearchHeader> {
+        self.search_contexts.get(&dta_addr).map(|c| SearchHeader {
+            drive: c.drive,
+            template: c.template,
+            attr: c.attr,
+            entry_index: c.index as u16,
+        })
+    }
+
+    /// Атрибуты DOS для пути (INT 21h/AH=4300h) — тот же маппинг, что в поиске.
+    pub fn path_attributes(&self, dos_path: &str) -> Result<u8, String> {
+        let p = self.resolve_path(dos_path)?;
+        let md = fs::metadata(&p).map_err(|e| e.to_string())?;
+        let name = p
+            .file_name()
+            .map(|n| n.to_string_lossy().to_uppercase())
+            .unwrap_or_default();
+        Ok(host_attr(&name, &md))
+    }
 }
 
-fn format_83(name: &str) -> String {
-    if let Some(dot_pos) = name.find('.') {
-        let n = &name[..dot_pos];
-        let e = &name[dot_pos + 1..];
-        format!("{:<8}.{: <3}", n, e).trim().to_string()
-    } else {
-        format!("{:<8}", name).trim().to_string()
-    }
+#[inline]
+fn drive_number(letter: char) -> u8 {
+    (letter.to_ascii_uppercase() as u8).saturating_sub(b'A') + 1
 }
 
-/// Преобразует время файловой системы хоста в пару (дата DOS, время DOS).
-pub fn system_time_to_dos_datetime(t: std::time::SystemTime) -> (u16, u16) {
-    let dur = t.duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
-    let secs = dur.as_secs();
-    let days = secs / 86400;
-    let sod = secs % 86400;
+/// Атрибут — ВКЛЮЧАЮЩАЯ маска, а не фильтр «равно».
+/// RO и archive проходят всегда; hidden/system/dir/label — только если запрошены.
+#[inline]
+fn attr_ok(entry: u8, want: u8) -> bool {
+    if want & ATTR_VOLUME != 0 {
+        return entry & ATTR_VOLUME != 0; // DOS 3+: только метка тома
+    }
+    (entry & SPECIAL & !want) == 0
+}
 
-    let mut year: u64 = 1970;
-    let mut rem = days;
-    loop {
-        let leap = is_leap(year);
-        let diy: u64 = if leap { 366 } else { 365 };
-        if rem < diy {
+/// Маппинг хост-атрибутов в DOS (Q79=A по умолчанию, sidecar — T3.3.9).
+fn host_attr(name: &str, md: &fs::Metadata) -> u8 {
+    let mut a = ATTR_ARCHIVE;
+    if md.is_dir() {
+        a |= ATTR_DIR;
+    }
+    if md.permissions().readonly() {
+        a |= 0x01;
+    }
+    if name.starts_with('.') && name != "." && name != ".." {
+        a |= ATTR_HIDDEN;
+    }
+    a
+}
+
+/// FCB-шаблон 8+3: паддинг пробелами, '*' раскрывается в '?' до конца поля.
+fn make_template(mask: &str) -> [u8; 11] {
+    let up = mask.to_ascii_uppercase();
+    let (base, ext) = match up.find('.') {
+        Some(i) => (&up[..i], &up[i + 1..]),
+        None => (up.as_str(), ""),
+    };
+    let mut t = [b' '; 11];
+    fill_field(&mut t[0..8], base);
+    fill_field(&mut t[8..11], ext);
+    t
+}
+
+fn fill_field(dst: &mut [u8], src: &str) {
+    let mut i = 0;
+    for c in src.bytes() {
+        if i >= dst.len() {
             break;
         }
-        rem -= diy;
-        year += 1;
+        if c == b'*' {
+            while i < dst.len() {
+                dst[i] = b'?';
+                i += 1;
+            }
+            return;
+        }
+        dst[i] = c;
+        i += 1;
     }
-    let leap = is_leap(year);
-    let dim: [u64; 12] = [
+}
+
+fn copy_field(dst: &mut [u8], src: &str) {
+    for (i, c) in src.bytes().take(dst.len()).enumerate() {
+        dst[i] = c;
+    }
+}
+
+fn name_fcb(name: &str) -> [u8; 11] {
+    let up = name.to_ascii_uppercase();
+    let (base, ext) = match up.find('.') {
+        Some(i) => (&up[..i], &up[i + 1..]),
+        None => (up.as_str(), ""),
+    };
+    let mut n = [b' '; 11];
+    copy_field(&mut n[0..8], base);   // заимствование заканчивается здесь
+    copy_field(&mut n[8..11], ext);   // ...поэтому второе легально
+    n
+}
+
+/// '?' матчит любой символ, включая пробел-паддинг — поэтому "???" ловит "A".
+#[inline]
+fn fcb_match(name: &[u8; 11], tpl: &[u8; 11]) -> bool {
+    (0..11).all(|i| tpl[i] == b'?' || tpl[i] == name[i])
+}
+
+/// Имя для DTA: ASCIZ "NAME.EXT", без паддинга (подтверждено оракулом).
+/// Обрезка 8.3 без манглинга — манглинг будет в T3.3.9 (Б158).
+fn dta_name(name: &str) -> String {
+    let up = name.to_ascii_uppercase();
+    let (b, e) = match up.find('.') {
+        Some(i) => (&up[..i], &up[i + 1..]),
+        None => (up.as_str(), ""),
+    };
+    let b: String = b.chars().take(8).collect();
+    let e: String = e.chars().take(3).collect();
+    if e.is_empty() { b } else { let r = format!("{b}.{e}"); r }
+}
+
+fn device_name(dos_path: &str) -> String {
+    let p = if dos_path.len() >= 2 && dos_path.as_bytes()[1] == b':' {
+        &dos_path[2..]
+    } else {
+        dos_path
+    };
+    let last = p.rsplit(['\\', '/']).next().unwrap_or(p);
+    let base = last.split('.').next().unwrap_or(last);
+    base.trim_end_matches(':').to_ascii_uppercase()
+}
+
+/// Совместимость: UTC-вариант (используется там, где нет доступа к FileSystem).
+pub fn system_time_to_dos_datetime(t: SystemTime) -> (u16, u16) {
+    system_time_to_dos_datetime_tz(t, 0)
+}
+
+/// Q126=A: сдвиг часового пояса задаётся конфигом (пока полем FileSystem).
+pub fn system_time_to_dos_datetime_tz(t: SystemTime, tz_offset_minutes: i32) -> (u16, u16) {
+    let secs = match t.duration_since(std::time::UNIX_EPOCH) {
+        Ok(d) => d.as_secs() as i64,
+        Err(e) => -(e.duration().as_secs() as i64),
+    } + (tz_offset_minutes as i64) * 60;
+
+    // DOS хранит год как (год-1980) в 7 битах: диапазон 1980..=2107.
+    const DOS_EPOCH_SECS: i64 = 315_532_800; // 1980-01-01T00:00:00Z
+    if secs < DOS_EPOCH_SECS {
+        return (dos_date(1980, 1, 1), dos_time(0, 0, 0));
+    }
+
+    let mut days = secs / 86_400;
+    let sod = secs % 86_400;
+    let mut year: u64 = 1970;
+    loop {
+        let diy = if is_leap(year) { 366 } else { 365 };
+        if days < diy {
+            break;
+        }
+        days -= diy;
+        year += 1;
+        if year > 2107 {
+            return (dos_date(2107, 12, 31), dos_time(23, 59, 58));
+        }
+    }
+    let dim: [i64; 12] = [
         31,
-        if leap { 29 } else { 28 },
-        31,
-        30,
-        31,
-        30,
-        31,
-        31,
-        30,
-        31,
-        30,
-        31,
+        if is_leap(year) { 29 } else { 28 },
+        31, 30, 31, 30, 31, 31, 30, 31, 30, 31,
     ];
     let mut month: u64 = 1;
     for &d in dim.iter() {
-        if rem < d {
+        if days < d {
             break;
         }
-        rem -= d;
+        days -= d;
         month += 1;
     }
-    let day = rem + 1;
+    (
+        dos_date(year, month, days + 1),
+        dos_time(sod / 3600, (sod % 3600) / 60, sod % 60),
+    )
+}
 
-    // DOS хранит год как (год-1980) в 7 битах: диапазон 1980..=2107
-    let year = year.clamp(1980, 2107);
+#[inline]
+fn dos_date(y: u64, m: u64, d: i64) -> u16 {
+    (((y - 1980) as u16) << 9) | ((m as u16) << 5) | (d as u16)
+}
 
-    let hours = sod / 3600;
-    let minutes = (sod % 3600) / 60;
-    let seconds = sod % 60;
-
-    let date = (((year - 1980) as u16) << 9) | ((month as u16) << 5) | (day as u16);
-    let time = ((hours as u16) << 11) | ((minutes as u16) << 5) | ((seconds / 2) as u16);
-    (date, time)
+#[inline]
+fn dos_time(h: i64, mi: i64, s: i64) -> u16 {
+    ((h as u16) << 11) | ((mi as u16) << 5) | ((s / 2) as u16)
 }
 
 fn is_leap(year: u64) -> bool {
     year.is_multiple_of(4) && !year.is_multiple_of(100) || year.is_multiple_of(400)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Таблица истинности прямо из PROBE.OUT (DOSBox-X).
+    #[test]
+    fn dos_mask_truth_table_from_oracle() {
+        let cases = [
+            ("*.*", "A.TXT", true),
+            ("*.*", "README", true),
+            ("*", "README", true),
+            ("*", "A.TXT", false),
+            ("*.", "README", true),
+            ("*.", "A.TXT", false),
+            ("???.*", "A.TXT", true),
+            ("???.*", "TEST.ASM", false),
+            ("???.*", "README", false),
+            ("READ*", "README", true),
+            ("*.TXT", "A.TXT", true),
+            ("*.TXT", "README", false),
+        ];
+        for (mask, name, want) in cases {
+            assert_eq!(
+                fcb_match(&name_fcb(name), &make_template(mask)),
+                want,
+                "{mask} vs {name}"
+            );
+        }
+    }
+
+    #[test]
+    fn dta_name_is_asciz_not_padded() {
+        assert_eq!(dta_name("a.txt"), "A.TXT");
+        assert_eq!(dta_name("readme"), "README");
+        assert_eq!(dta_name("probe_dt.asm"), "PROBE_DT.ASM");
+        assert_eq!(dta_name("longfilename.txt"), "LONGFILE.TXT"); // манглинг — T3.3.9
+    }
+
+    #[test]
+    fn attribute_mask_is_inclusive() {
+        assert!(attr_ok(0x20, 0x00)); // archive проходит всегда
+        assert!(attr_ok(0x01, 0x00)); // read-only тоже
+        assert!(!attr_ok(0x10, 0x00)); // каталог — нет
+        assert!(attr_ok(0x10, 0x10)); // запрошен — да
+        assert!(attr_ok(0x20, 0x10)); // и файлы остаются
+        assert!(!attr_ok(0x02, 0x00)); // hidden — нет
+        assert!(attr_ok(0x02, 0x02));
+        assert!(!attr_ok(0x20, 0x08)); // поиск метки тома не возвращает файлы
+    }
 }

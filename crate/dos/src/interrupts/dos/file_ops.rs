@@ -1,4 +1,4 @@
-// Ver: 3 File: ./crate/dos/src/interrupts/dos/file_ops.rs
+// Ver: 4 File: ./crate/dos/src/interrupts/dos/file_ops.rs
 use crate::filesystem::DeviceKind;
 use crate::interrupts::bios::tty_write;
 use crate::system::DosSystem;
@@ -201,9 +201,9 @@ pub fn file_attributes(sys: &mut DosSystem) {
     }
 
     match al {
-        0x00 => match sys.filesystem.resolve_path(&filename) {
-            Ok(path) if path.exists() => {
-                sys.cpu.registers.set_cx(0x20);
+        0x00 => match sys.filesystem.path_attributes(&filename) {
+            Ok(a) => {
+                sys.cpu.registers.set_cx(a as u16);
                 set_carry_flag(sys, false);
             }
             _ => {
@@ -251,7 +251,7 @@ pub fn file_date_time(sys: &mut DosSystem) {
                 path.as_ref()
                     .and_then(|p| std::fs::metadata(p).ok())
                     .and_then(|md| md.modified().ok())
-                    .map(crate::filesystem::system_time_to_dos_datetime)
+                    .map(|t| sys.filesystem.dos_datetime(t))
                     .unwrap_or((0, 0))
             };
             sys.cpu.registers.set_cx(time);

@@ -1,4 +1,4 @@
-// Ver: 2 File: crate/dos/src/filesystem/mod.rs
+// Ver: 3 File: crate/dos/src/filesystem/mod.rs
 use bus::Machine;
 use std::{collections::HashMap, fs, path::PathBuf};
 
@@ -8,11 +8,10 @@ pub mod path;
 mod search;
 mod types;
 
-pub use find::system_time_to_dos_datetime;
+pub use find::{system_time_to_dos_datetime, system_time_to_dos_datetime_tz};
 pub use path::resolve_device;
-pub use types::{DeviceKind, DiskDriver, FileHandle, FoundFile};
-
 use types::SearchContext;
+pub use types::{DeviceKind, DiskDriver, FileHandle, FoundFile, SearchHeader};
 
 /// Многодисковая файловая система DOS поверх каталогов хоста.
 ///
@@ -31,6 +30,7 @@ pub struct FileSystem {
     program_drive: char,
     program_dir: String,
     search_path: Vec<(char, String)>,
+    tz_offset_minutes: i32,
 }
 
 impl FileSystem {
@@ -46,6 +46,7 @@ impl FileSystem {
             program_drive: 'C',
             program_dir: String::new(),
             search_path: Vec::new(),
+            tz_offset_minutes: 0,
         };
         fs.open_files.insert(0, FileHandle::Device(DeviceKind::Con)); // stdin
         fs.open_files.insert(1, FileHandle::Device(DeviceKind::Con)); // stdout
@@ -126,6 +127,14 @@ impl FileSystem {
 
     pub fn handle_path(&self, handle: u16) -> Option<&PathBuf> {
         self.handle_paths.get(&handle)
+    }
+
+    pub fn set_tz_offset_minutes(&mut self, minutes: i32) {
+        self.tz_offset_minutes = minutes;
+    }
+
+    pub fn dos_datetime(&self, t: std::time::SystemTime) -> (u16, u16) {
+        system_time_to_dos_datetime_tz(t, self.tz_offset_minutes)
     }
 }
 

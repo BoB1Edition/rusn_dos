@@ -1,4 +1,4 @@
-// Ver: 1 File: ./crate/dos/src/interrupts/dos/find.rs
+// Ver: 2 File: ./crate/dos/src/interrupts/dos/find.rs
 
 use crate::filesystem::FoundFile;
 use crate::system::DosSystem;
@@ -11,9 +11,10 @@ pub fn find_first(sys: &mut DosSystem) {
         sys.cpu.registers.dx(),
         &sys.machine,
     );
-    let dta_addr = get_dta_addr(sys);
 
-    match sys.filesystem.find_first(&path, dta_addr) {
+    let attr = sys.cpu.registers.cl();
+    let dta_addr = get_dta_addr(sys);
+    match sys.filesystem.find_first(&path, attr, dta_addr) {
         Ok(Some(found)) => {
             write_dta(sys, dta_addr, &found);
             set_carry_flag(sys, false);
@@ -55,6 +56,16 @@ fn get_dta_addr(sys: &DosSystem) -> u32 {
 }
 
 fn write_dta(sys: &mut DosSystem, dta_addr: u32, found: &FoundFile) {
+    if let Some(h) = sys.filesystem.search_header(dta_addr) {
+        sys.write_phys_u8(dta_addr, h.drive);
+        for i in 0..11u32 {
+            sys.write_phys_u8(dta_addr + 1 + i, h.template[i as usize]);
+        }
+        sys.write_phys_u8(dta_addr + 0x0C, h.attr);
+        sys.write_phys_u16(dta_addr + 0x0D, h.entry_index);
+        sys.write_phys_u16(dta_addr + 0x0F, 0);
+        sys.write_phys_u32(dta_addr + 0x11, 0);
+    }
     sys.write_phys_u8(dta_addr + 0x15, found.attr);
     sys.write_phys_u16(dta_addr + 0x16, found.time);
     sys.write_phys_u16(dta_addr + 0x18, found.date);
