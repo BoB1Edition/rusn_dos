@@ -90,6 +90,7 @@
 | 19h | Get current drive | `[x]` | always returns 2 (C:) |
 | 1Ah | Set DTA | `[x]` | segment:offset |
 | 25h | Set interrupt vector | `[x]` | пишет в IVT |
+| 29h | Parse filename (FCB) | `[x]` | полный разбор диска/имени/расширения, флаги AL, `*`→`?`, SI → первый неразобранный символ (28.11.2026) |
 | 2Ah | Get system date | `[x]` | epoch → (year, month, day) |
 | 2Ch | Get system time | `[x]` | |
 | 30h | Get DOS version | `[x]` | returns 6.22 |
@@ -100,23 +101,23 @@
 | 3Ah | Remove directory (RMDIR) | `[ ]` | CF=1/AX=1 |
 | 3Bh | Change directory (CHDIR) | `[x]` | |
 | 3Ch | Create file | `[x]` | |
-| 3Dh | Open file | `[x]` | |
+| 3Dh | Open file | `[x]` | открытие по 8.3-алиасу разрешает длинный хост-файл |
 | 3Eh | Close file | `[x]` | |
 | 3Fh | Read file/handle | `[x]` | CON: suspend/resume, disk: read |
 | 40h | Write file/handle | `[x]` | |
 | 41h | Delete file | `[x]` | |
 | 42h | Seek file | `[x]` | |
-| 43h | Get/set file attributes | `[~]` | get: OK, set: stub |
+| 43h | Get/set file attributes | `[x]` | AL=00 get (sidecar → host), AL=01 set (в sidecar `fs_attr.toml`); hidden исключается из FindFirst с attr=0 (28.11.2026) |
 | 44h | IOCTL | `[~]` | только AL=00h (get device info) |
 | 47h | Get current directory | `[x]` | возвращает путь для указанного диска |
 | 48h | Allocate memory (MCB) | `[x]` | BX=0 даёт неверный результат (ERRORS.md #13) |
 | 49h | Free memory (MCB) | `[x]` | |
-| 4Ah | Modify memory (MCB) | `[x]` | grow-Err занижен (ERRORS.md #14) |
-| 4Bh | EXEC (load and execute) | `[x]` | AL=00; снимок родителя в `ParentSnapshot` (process.rs); AL=01/03 → CF=1/AX=1 |
+| 4Ah | Modify memory (MCB) | `[x]` | grow-Err через `max_available_at` (ERRORS.md #14 — исправлен) |
+| 4Bh | EXEC (load and execute) | `[x]` | AL=00; снимок родителя в `ParentSnapshot` (process.rs); Entry-флаги ребёнка — IF=1, TF/DF сброшены; AX..BP не обнуляются (#33); AL=01/03 → CF=1/AX=1 |
 | 4Ch | Terminate with exit code | `[x]` | stopped = true |
 | 4Dh | Get child return code | `[x]` | через `child_exit_code`/`child_exit_type` |
-| 4Eh | Find First | `[x]` | 8.3 DTA заполнение, поиск по каталогам поиска |
-| 4Fh | Find Next | `[x]` | |
+| 4Eh | Find First | `[x]` | DTA-хедер (drive/шаблон/attr/search_id) + 8.3-имя (персистентный алиас) |
+| 4Fh | Find Next | `[x]` | контекст ищется по `search_id` из DTA+0x0D, а не по адресу DTA (Б262) |
 | 50h | Set PSP | `[x]` | `process_manager.current_psp` |
 | 51h | Get PSP | `[x]` | |
 | 52h | Get List of Lists | `[x]` | SYSVARS: `sysvars_segment:offset` = `60:0026` (инициализирован `init_sysvars()`) |
@@ -124,20 +125,26 @@
 | 59h | Get extended error | `[ ]` | |
 | 5Ch | File locking | `[ ]` | |
 | 62h | Get PSP | `[x]` | дубликат 51h |
-| 71h | Long filename (LFN) | `[ ]` | |
+| 71h | Long filename (LFN) | `[~]` | файловый слой готов: персистентные 8.3-алиасы (`LONGFI~1.TXT`), открытие/поиск по ним; диспетчер AH=71h не подключён → CF=1/AX=1 (см. docs/filesystem.md) |
 | прочие | | `[~]` | CF=1, AX=1, halted |
 
 ### Структура DTA (FindFirst/FindNext)
 
-DTA имеет размер 43 байта (стандарт DOS):
+DTA имеет размер 43 байта + 21 байт заголовка (стандарт DOS). Заголовок заполняется при
+FindFirst/FindNext целиком (Б182, 28.11.2026):
 
 | Смещение | Размер | Поле |
 |----------|--------|------|
+| 0x00 | 1 | Диск (1-based: 1=A, 3=C) |
+| 0x01 | 11 | Шаблон поиска (FCB 8+3, space-padded, `*`→`?`) |
+| 0x0C | 1 | Атрибут поиска из CX |
+| 0x0D | 2 | `search_id` — id контекста поиска (FindNext читает его, а не адрес DTA) |
+| 0x0F | 8 | Зарезервировано (0) |
 | 0x15 | 1 | Атрибуты файла |
 | 0x16 | 2 | Время (битовое поле DOS) |
 | 0x18 | 2 | Дата (битовое поле DOS) |
 | 0x1A | 4 | Размер файла |
-| 0x1E | 11 | Имя файла (8.3, space-padded, с точкой) |
+| 0x1E | 12 | Имя файла (8.3-алиас, ASCIIZ) |
 | 0x29 | 1 | Нулевой терминатор |
 
 ### Устройства DOS

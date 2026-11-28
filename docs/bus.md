@@ -185,12 +185,11 @@ MMIO (video):
 Поля:
 
 - `master_mask`, `slave_mask` — маски IRQ.
-- `irq_requested` — `[u8; 2]` флаги запросов.
-- `pending_irq` — номер ожидающего прерывания.
+- `master_irr` / `master_isr` / `slave_irr` / `slave_isr` — запросы и обслуживаемые линии.
 
 Методы:
 
-- `request_irq(irq)` — установить флаг запроса.
+- `trigger_irq(irq)` — установить флаг запроса (IRQ 8–15 каскадируются через бит 2 master).
 - `get_next_interrupt()` — взять следующий вектор (IRQ0→INT 08h). **Dead code:** нигде не вызывается (таймер доставляет INT 08h напрямую через `raise_interrupt`), см. ERRORS.md #4.
 - `acknowledge()` — EOI.
 

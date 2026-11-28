@@ -38,10 +38,10 @@
 - Каждая группа инструкций в отдельном файле `crate/x86/src/instructions/`
 - Крупные файлы инструкций разбиваются на подкаталоги: `alu/` → `core.rs`, `util.rs`, `eval.rs`, `inst.rs`, `bcd.rs`, `incdec.rs`, `group.rs`, `mod.rs`; `mov/` → `rm.rs`, `imm.rs`, `str_ops.rs`, `mod.rs`.
 - `crate/dos/src/interrupts/dos/` разбит на: `dispatch.rs`, `console.rs`, `file_ops.rs`, `dir.rs`, `find.rs`, `memory.rs`, `exec.rs`, `misc.rs`, `mod.rs`.
-- `crate/dos/src/filesystem/` разбит на: `mod.rs`, `types.rs`, `path.rs`, `device.rs`, `find.rs`, `search.rs`.
+- `crate/dos/src/filesystem/` разбит на: `mod.rs`, `types.rs`, `path.rs`, `device.rs`, `find.rs`, `search.rs`, `attr.rs` (sidecar DOS-атрибутов и персистентных 8.3-алиасов LFN).
 - `crate/dos/src/loader/` разбит на: `mod.rs` (детекция COM/EXE, `load_executable`, PSP/command-tail хелперы, `init_sysvars`), `com_loader.rs`, `exe_loader.rs`, `exe_header.rs`, `psp.rs`.
-- `crate/dos/src/process.rs` — `ProcessManager` (EXEC): `start_child`/`finish_child`, `ParentSnapshot`, `current_psp`, тracer ребёнка.
-- `crate/dos/src/bat/runner/` разбит на: `exec.rs`, `commands.rs`, `resolve.rs`, `flow.rs`, `types.rs`, `util.rs`, `mod.rs`.
+- `crate/dos/src/process.rs` — `ProcessManager` (EXEC): `start_child`/`finish_child`, `ParentSnapshot`, `current_psp`, тracer ребёнка; `init_program_flags` — детерминированные Entry-флаги (IF=1, TF/DF=0).
+- `crate/dos/src/bat/runner/` разбит на: `exec.rs`, `commands.rs`, `resolve.rs`, `flow.rs`, `types.rs`, `util.rs`, `mod.rs` (резолв команд — через общий `path::split`/`walk`).
 - `crate/bus/src/peripherals/video/` разбит на: `core.rs`, `dac.rs`, `planar.rs`, `render.rs`, `peripheral.rs`, `vbe.rs`, `types.rs`, `mod.rs`.
 - `crate/x86/src/fpu/` — x87: `f80.rs` (80-битный формат), `arith.rs`, `convert.rs`, `state.rs`, `control.rs`, `esc.rs` (диспетчер D8–DF), `mod.rs`.
 - ModRM разбирается через `ModRm::from_byte()` + `resolve_address()` / `resolve_offset()`
@@ -56,7 +56,7 @@
 ### Тестирование x86 и DOS
 
 - Интеграционные тесты x86 — `crate/x86/tests/`, общая обвязка `common/mod.rs`: `boot(&[bytes])` (код в CODE_SEG 0x0800, стек 0x1000), `boot_at`, `emit`, `set_ivt`, `pushed_frame`, `run` (шаг до halt). Код кладётся ВНЕ IVT и стека — тесты не зависят от `RUST_MIN_STACK`, не используют полноразмерную видеопамять.
-- Тесты DOS — `crate/dos/tests/` (`loader_test.rs`, `int21_file_test.rs`, `path_test.rs`); юнит-тесты внутри модулей (`#[cfg(test)]`).
+- Тесты DOS — `crate/dos/tests/` (`loader_test.rs`, `int21_file_test.rs`, `path_test.rs`, `find_test.rs`, `lfn_test.rs`, `int21_find_test.rs`); юнит-тесты внутри модулей (`#[cfg(test)]`).
 - Новый тест на опкод: функция в соответствующем тесте + массив байт в `boot()`; HLT (`0xF4`) в конце последовательности.
 
 ### Разработка BAT-интерпретатора
@@ -81,9 +81,9 @@
 
 ```bash
 cargo build
-cargo test            # все тесты (x86 56 интеграционных + 199 юнит, dos 14 интеграционных, emu_diag)
+cargo test --workspace   # все тесты (x86 199 юнит + 56 интеграционных, dos 12 юнит + 28 интеграционных, emu_diag 5)
 cargo test -p x86     # интеграционные тесты CPU (обвязка common/mod.rs, RUST_MIN_STACK не нужен)
-cargo test -p dos     # loader/int21/path тесты
+cargo test -p dos     # loader/path/find/lfn/int21 тесты
 cargo test -p emu_diag
 cargo run Run test/test1
 cargo run Run test/test2 --graphics
@@ -101,7 +101,10 @@ RUST_LOG=debug cargo run Run test/test1
 
 - EMS 4.0 (INT 67h) — в `crate/dos/src/interrupts/ems.rs`
 - IVT инициализируется в `crate/dos/src/ivt.rs` (вектора с CS=0xF000 — внутренние)
-- EXEC (INT 21h/AH=4Bh/AL=00 + AH=4Dh): `exec_program()` в `crate/dos/src/interrupts/dos/exec.rs`, жизненный цикл ребёнка — `start_child()`/`finish_child()` в `crate/dos/src/process.rs` (снимок родителя в `ParentSnapshot`, копирование command tail и FCB в PSP ребёнка, восстановление при завершении, тracer ребёнка в `logopcode_<имя>.txt`)
+- EXEC (INT 21h/AH=4Bh/AL=00 + AH=4Dh): `exec_program()` в `crate/dos/src/interrupts/dos/exec.rs`, жизненный цикл ребёнка — `start_child()`/`finish_child()` в `crate/dos/src/process.rs` (снимок родителя в `ParentSnapshot`, копирование command tail и FCB в PSP ребёнка, восстановление при завершении, тracer ребёнка в `logopcode_<имя>.txt`); `finalize_child_context()` + `init_program_flags()` — Entry-флаги IF=1 (AX..BP не обнуляются — ERRORS.md #33)
+- Пути DOS: единый резолвер `filesystem/path.rs` (`split`/`walk`/`walk_alias`/`LastComponent`) — case-insensitive проход компонент + обратный поиск 8.3-алиаса; НЕ писать ручные case-insensitive циклы в новых местах
+- 8.3-алиасы и DOS-атрибуты: `filesystem/attr.rs` (sidecar `<mount>/fs_attr.toml`, при read-only хосте — `./state/<диск>/`); алиас генерируется при первом листинге и персистится; служебные файлы (`fs_attr.toml`, `*.tmp`, `.rusn_write_probe`) невидимы гостю
+- FindFirst: `filesystem::find_first()` возвращает `(search_id, FoundFile)`; DTA-хедер заполняется целиком, контексты ключуются по `search_id` (Б262); короткое имя в DTA — персистентный алиас (`name_83`)
 - VBE — VESA BIOS Extensions: режимы 101h (640x480x256), 103h (800x600x256), 105h (1024x768x256), 112h (24-bit), LFB на 0xE0000000, банковский доступ через A0000
 - Железо: PIC (8259), PIT (8253), клавиатура (8042), VGA (CRTC, sequencer, DAC, attribute controller, graphics controller) — в `crate/bus/src/peripherals/`
 - Устройства DOS: `tty_write()` — пишет и в VRAM и в stdout (используется INT 21h/AH=02h,06h,09h,0Ah, INT 10h/AH=0Eh в текстовом режиме)
@@ -114,7 +117,7 @@ RUST_LOG=debug cargo run Run test/test1
 
 1. x86 real mode — корректность опкодов и флагов (осталось: BSF/BSR, IMUL 0F AF, AF в shift, eflag-форс бита 1)
 2. Загрузчики EXE/COM — полная поддержка MZ и COM (e_maxep, обнуление Entry-регистров — ERRORS.md #33/#35)
-3. DOS API — INT 21h/AH=00h-6Ch (остатки: 39h/3Ah/59h/71h), INT 2Fh, INT 33h (мышь), EXEC 4B00h (AL=01/03)
+3. DOS API — INT 21h/AH=00h-6Ch (остатки: 39h/3Ah/59h/71h-диспетчер), INT 2Fh, INT 33h (мышь), EXEC 4B00h (AL=01/03)
 4. BAT-интерпретатор — echo/cd/cls/goto/if/set/pause/call/exit/rem, CALL :label на Этапе 4 не поддерживается
 5. VGA — планарные режимы (0Dh/0Eh/10h/12h), DAC 18-bit палитра, sequencer/graphics controller, INT 10h (AH=00h–0Fh, 12h), курсор
 6. Звук — реализация PC Speaker, SB, SB16, SB pro, UltraSound, Pro Audio Spectrum, Pro Audio Spectrum 16

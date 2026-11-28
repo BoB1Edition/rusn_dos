@@ -42,6 +42,24 @@
 
 ## Хронология
 
+### 2026-11-26/28 — LFN: 8.3-алиасы, атрибуты, единый резолвер пути, FindFirst (aibranch)
+
+- **`filesystem/attr.rs`** (новый) — sidecar `fs_attr.toml`: DOS-атрибуты + персистентные 8.3-алиасы.
+  Алиас детерминированный (`PREFIX~N.EXT`, база ≤8): `LONGFILENAME.TXT` → `LONGFI~1.TXT` (сверено
+  с оракулом DOSBox-X `PROBE2.OUT`). При недоступном на запись хосте — `./state/<диск>/`.
+  Атомарная запись (`tmp`+rename), merge при внешнем изменении, служебные файлы невидимы гостю (Б265).
+- **`filesystem/path.rs`** — единый резолвер: `split`/`walk`/`walk_alias`/`LastComponent` —
+  case-insensitive проход компонент + обратный поиск алиаса (`host_name_for_alias`). На него
+  переведены FS, BAT-интерпретатор (`resolve_command`, `shell_exists`) и `src/app.rs`
+  (`dos_path_to_host`). Б138: `C:FOO` — относительно CWD диска C.
+- **FindFirst/FindNext** — DTA-хедер целиком (drive/шаблон/attr/search_id), контексты по
+  `search_id` (Б262), короткое имя в DTA — алиас (`FoundFile.name_83`).
+- **INT 21h**: AH=43h get/set (set — в sidecar), AH=29h — полный FCB-разбор, AH=3Dh открытие по алиасу.
+- **EXEC**: `init_program_flags()` — Entry-флаги `IF|0x02`, TF/DF сброшены (Б73); AX..BP не обнуляются (#33).
+- **Тесты DOS**: 28 интеграционных (новые `find_test.rs` 5, `lfn_test.rs` 7, `int21_find_test.rs` 1)
+  + 12 юнит; зонды `test/probe_dta.asm`, `test/probedt2.asm` (оракул `PROBE2.OUT`).
+- **Документация** синхронизирована (28.11.2026): добавлены `STATUS.md`, `docs/filesystem.md`.
+
 ### 2026-11-24/25 — x87 FPU, единый stop-report, тесты, мелкие фиксы (aibranch)
 
 - **x87 FPU** — новый `crate/x86/src/fpu/` (f80, arith, convert, state, control, esc): программная эмуляция 80-битного `F80`, базовые арифметические/конверсия, состояние x87, ESC-диспетчер D8–DF, #NM при CR0.EM/TS. Тесты: `test/test_fpu.asm` + 170 юнит-тестов в fpu/.
@@ -94,3 +112,10 @@
 - **`tty_write`** — индекс `cursor_row * 80 + cursor_col` без bounds-check в `bios.rs` (ERRORS.md #3); писать в CRTC напрямую может увести за буфер.
 - **`file_ops.rs` / `misc.rs`** — отдельные копии перевода epoch→дата; правки дат делать в обеих (или выносить в `datetime.rs`).
 - **Диск C:** — хардкод во многих местах (`get_current_drive`, `get_current_directory` при DL=0). При введении других дисков искать все такие места.
+- **8.3-алиасы** — генерируются при первом листинге; открытие по алиасу возможно только ПОСЛЕ
+  листинга каталога (иначе алиаса нет в sidecar). Не рассчитывать на алиасы «вслепую» в новых
+  местах без `walk_alias`-резолва.
+- **Sidecar запись** — `AttrStore` пишется через `Drop`+`flush_attr`: при kill(-9) последние алиасы
+  могут потеряться (перегенерируются заново — детерминизм сохраняется).
+- **Пути** — всегда резолвить через `split`/`walk` (`path.rs`); ручные case-insensitive циклы
+  (как в старом `resolve_command`) рассинхронизируются с алиасами.

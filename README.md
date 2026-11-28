@@ -7,7 +7,8 @@ rusn_dos — это мультисистемный эмулятор, напис�
 - **CPU**: 80386+ real mode, полный набор инструкций (300+ опкодов), ModRM с SIB, префиксы 0x66/0x67/REP/seg, флаги, SGDT/SIDT/LGDT/LIDT/SMSW/LMSW (начальные GDTR/IDTR limit = 0xFFFF), 32-bit LEAVE/NULL BOUND, AAA/AAS, корректный `inhibit_interrupts` (MOV SS/POP SS/STI). Не реализованы: BSF/BSR, двухоперандный IMUL (0F AF)
 - **x87 FPU**: программная эмуляция 80-битного расширенного формата (`crate/x86/src/fpu/`): `F80`, арифметика (FADD/FSUB/FMUL/FDIV/FSQRT, сравнения), конверсия (FILD/FIST/FSTP i16/i32/i64/f32/f64/BCD), состояние CW/SW/TOP/Tag, округление (4 режима), ESC-диспетчер D8–DF, #NM при CR0.EM/TS (см. [docs/x87-fpu.md](docs/x87-fpu.md))
 - **Диагностика**: крейт `emu_diag` — единый отчёт об остановке (`StopReport` текст/JSON: регистры, префиксы, ModRM, FPU, порт, DOS), `StopKind`, форматы трассы; единая точка остановки `x86::stop` (replace halt-дублей)
-- **DOS**: Загрузка COM/EXE (MZ), INT 21h (AH=00h-6Ch; реализованы 00h–4Fh, 50h–52h, 57h, 62h; не реализованы 39h/3Ah/59h/5Ch/71h), INT 2Fh, EXEC (AH=4Bh/4Dh) с восстановлением родителя через `ParentSnapshot`, SYSVARS/List of Lists (AH=52h), файловая система с несколькими дисками, устройства DOS (CON/NUL/COM/LPT/CLOCK$/EMMXXXX0), поиск файлов и программ по PATH. INT 33h (мышь) НЕ реализован
+- **DOS**: Загрузка COM/EXE (MZ), INT 21h (AH=00h-6Ch; реализованы 00h–4Fh, 50h–52h, 57h, 62h, 43h get/set атрибутов, 29h parse filename; не реализованы 39h/3Ah/59h/5Ch/71h-диспетчер), INT 2Fh, EXEC (AH=4Bh/4Dh) с восстановлением родителя через `ParentSnapshot`, SYSVARS/List of Lists (AH=52h), файловая система с несколькими дисками, устройства DOS (CON/NUL/COM/LPT/CLOCK$/EMMXXXX0), поиск файлов и программ по PATH. INT 33h (мышь) НЕ реализован
+- **Long Filenames (8.3-алиасы)**: длинные имена хоста представляются гостю как персистентные короткие имена (`LONGFI~1.TXT`), алиасы и DOS-атрибуты файлов (AH=43h) хранятся в sidecar `<mount>/fs_attr.toml`; открытие/поиск по алиасу разрешает реальный файл. Файловый слой LFN готов; INT 21h/AH=71h (диспетчер) — нет (см. [docs/filesystem.md](docs/filesystem.md))
 - **BAT-интерпретатор**: `.BAT`/`.CMD` уровня COMMAND.COM — echo, cd/cls/goto (вперёд и назад), `if errorlevel N`, `if exist`, set, pause, call, exit, rem, смена диска, раскрытие `%1`–`%9` и `%VAR%`, глубина вложенности через `--max-call-depth`; разбит на модули `bat/runner/{exec,commands,resolve,flow,types,util}`
 - **EXEC**: INT 21h/AH=4Bh/AL=00 (запуск дочерних процессов из DOS-программ) + AH=4Dh (код возврата); жизнь ребёнка — `ProcessManager` в `crate/dos/src/process.rs` (`start_child`/`finish_child`, `ParentSnapshot`, тracer ребёнка в `logopcode_<имя>.txt`); регистры ребёнка (AX/BX/CX/DX/SI/DI/BP) не обнуляются — см. ERRORS.md #33
 - **BIOS**: INT 10h (AH=00h–0Fh, 12h: видеорежимы, курсор, скроллинг, вывод символов, альтернативные функции), INT 16h (клавиатура), INT 15h (A20, расширенная память), INT 1Ah (часы), INT 08h/1Ch (таймер)
@@ -46,7 +47,7 @@ RUST_LOG=debug cargo run Run test/test1
 │   │   │   └── runner/   # exec, commands, resolve, flow, types, util
 │   │   ├── interrupts/dos/  # dispatch, console, file_ops, dir, find, memory, exec, misc
 │   │   ├── loader/      # com_loader, exe_loader, exe_header, psp, mod
-│   │   ├── filesystem/  # mod, types, path, device, find, search
+│   │   ├── filesystem/  # mod, types, path, device, find, search, attr (8.3-алиасы + атрибуты)
 │   │   └── process.rs   # ProcessManager (EXEC: start_child/finish_child, ParentSnapshot)
 │   ├── emu_config/   # Типы конфигурации (включая EnvironmentConfig, CpuConfig)
 │   ├── nes/          # (заглушка)
@@ -62,14 +63,15 @@ RUST_LOG=debug cargo run Run test/test1
 ├── test.sh           # Скрипт прогона целевых программ
 └── config.toml       # Конфигурация эмулятора
 ```
-## Текущее состояние (25.11.2026)
+## Текущее состояние (28.11.2026)
 
 - `rusn_dos Win` и запуск без подкоманды → `run_window()` — `todo!()` (см. ERRORS.md #5)
 - `--mount` объявлен в CLI, но не обрабатывается (ERRORS.md #20)
 - BSF/BSR, IMUL 0F AF — не реализованы (см. docs/x86.md и ERRORS.md); AAA/AAS, SHLD/SHRD UB, inhibit_interrupts — исправлены
 - x87 FPU: базовая арифметика/конверсия; трансцендентные не реализованы (docs/x87-fpu.md)
+- LFN: файловый слой готов (персистентные 8.3-алиасы, AH=43h get/set), INT 21h/AH=71h — не подключён (docs/filesystem.md)
 - INT 33h (мышь) не реализован
-- Сводка ошибок по состоянию кода — в `ERRORS.md`
+- Сводка ошибок по состоянию кода — в `ERRORS.md`, сводный статус — в `STATUS.md`
 
 ## Конфигурация
 
@@ -148,10 +150,12 @@ OPTIONS:
 - [Диагностика](docs/diagnostics.md) (emu_diag: StopReport/трассировка)
 - [Трейты и шина](docs/bus.md)
 - [DOS API reference](docs/dos-api.md)
+- [Файловая система: диски, пути, FindFirst, 8.3-алиасы (LFN), атрибуты](docs/filesystem.md)
 - [Сборка и настройка](docs/build.md)
 - [Портирование](docs/porting.md)
 - [Статус зрелости крейтов](ALFA.md)
 - [Цели и приоритеты](GOALS.md)
+- [Статус проекта](STATUS.md)
 - [План развития](TODO.md)
 - [Известные ошибки](ERRORS.md)
 - [Дизайн](DESIGN.md)
@@ -161,13 +165,13 @@ OPTIONS:
 ## Тестирование
 
 ```bash
-cargo test                     # все тесты: x86 (56 интеграционных + юнит/FU), dos (14 инт + 6 юнит), emu_diag
-cargo test -p x86              # Тесты CPU (RUST_MIN_STACK НЕ нужен; обвязка crate/x86/tests/common/mod.rs)
-cargo test -p dos              # loader/int21_file/path тесты
+cargo test --workspace           # все тесты (x86 199 юнит + 56 инт, dos 12 юнит + 28 инт, emu_diag 5)
+cargo test -p x86                # Тесты CPU (RUST_MIN_STACK НЕ нужен; обвязка crate/x86/tests/common/mod.rs)
+cargo test -p dos                # loader/path/find/lfn/int21 тесты
 cargo run Run test/chain.bat --graphics hello
 cargo run Run test/fail.bat --graphics
 cargo run Run test/recurce.bat --graphics --max-call-depth 3   # проверка лимита глубины
-./test.sh                      # Прогон целевых программ (build + run, диски C: и Z:)
+./test.sh                        # Прогон целевых программ (build + run, диски C: и Z:)
 ```
 
 ## Лицензия

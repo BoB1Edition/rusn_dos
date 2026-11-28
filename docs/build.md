@@ -28,23 +28,25 @@ cargo build -p bus
 ## Тестирование
 
 ```bash
-# Все тесты (x86 56 инт + 199 юнит, dos 14 инт + 6 юнит, emu_diag 5)
-cargo test
+# Все тесты (x86 199 юнит + 56 инт, dos 12 юнит + 28 инт, emu_diag 5).
+# ВАЖНО: cargo test в корне запускает только бинарник rusn_dos (2 теста);
+# для полного прогона workspace используйте --workspace.
+cargo test --workspace
 
 # Только x86 CPU (RUST_MIN_STACK не нужен — обвязка tests/common/mod.rs)
 cargo test -p x86
 
-# Только DOS (loader/int21_file/path)
+# Только DOS (loader/path/find/lfn/int21)
 cargo test -p dos
 
 # Диагностика
 cargo test -p emu_diag
 
 # С логами
-RUST_LOG=debug cargo test
+RUST_LOG=debug cargo test --workspace
 
 # Линтер
-cargo clippy
+cargo clippy --workspace
 
 # Форматирование
 cargo fmt
@@ -195,8 +197,9 @@ read_only = true
 - [Диагностика](docs/diagnostics.md)
 - [Трейты и шина](docs/bus.md)
 - [DOS API](docs/dos-api.md)
+- [Файловая система: пути, FindFirst, 8.3-алиасы, атрибуты](docs/filesystem.md)
 - [Портирование](docs/porting.md)
-- Корневые: `AGENTS.md`, `CHANGELOG.md`, `DESIGN.md`, `ERRORS.md`, `GOALS.md`, `MEMORIES.md`, `README.md`, `SKILL.md`, `TODO.md`, `ALFA/BETA/PREALFA.md`
+- Корневые: `AGENTS.md`, `CHANGELOG.md`, `DESIGN.md`, `ERRORS.md`, `GOALS.md`, `MEMORIES.md`, `README.md`, `SKILL.md`, `STATUS.md`, `TODO.md`, `ALFA/BETA/PREALFA.md`
 
 ## Профили сборки
 

@@ -4,7 +4,7 @@
 Нужно добавить новое периферийное устройство в эмулятор.
 
 ## Требования
-1. Создать файл в `crate/bus/src/peripherals/<name>.rs`
+1. Создать файл в `crate/bus/src/peripherals/<name>.rs` (для сложных устройств — подкаталог, как `video/`)
 2. Реализовать `Peripheral` trait из `crate::Peripheral`:
    - `port_read()` / `port_write()` для портов I/O
    - `mem_read()` / `mem_write()` для MMIO (если нужно)
@@ -16,8 +16,13 @@
 7. Для визуальных устройств, поддерживающих окно: `pump_events()` в `Display` trait (обновление кадра во время suspend)
 8. Вызывать `tick()` в `DosSystem::step_frame()` если нужно
 
+> Примечание: на текущий момент `Peripheral::tick()/mem_read()/mem_write()` не диспетчеризуются
+> Motherboard автоматически (порты вызываются напрямую) — см. ERRORS.md #7. Не блокируйтесь на
+> «чистой» трейт-диспетчеризации до её реализации.
+
 ## Проверка
 ```bash
 cargo build
 cargo clippy
+cargo test --workspace
 ```

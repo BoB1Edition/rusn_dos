@@ -16,7 +16,8 @@
 
 ### 2. Разработка DOS API
 
-- INT 21h функции (AH=00h-6Ch): файловые операции, управление памятью (MCB), DTA, ввод/вывод, EXEC (AH=4Bh/4Dh), PSP (50h/51h/62h), SYSVARS/List of Lists (52h), дата/время (2Ah/2Ch), country (38h), file date-time (57h, включая AL=02/04)
+- INT 21h функции (AH=00h-6Ch): файловые операции, управление памятью (MCB), DTA, ввод/вывод, EXEC (AH=4Bh/4Dh), PSP (50h/51h/62h), SYSVARS/List of Lists (52h), дата/время (2Ah/2Ch), country (38h), file date-time (57h, включая AL=02/04/05), атрибуты (43h: get/set через sidecar), parse filename (29h: полный FCB-разбор)
+- Файловый слой LFN: персистентные 8.3-алиасы (`LONGFI~1.TXT`) и атрибуты в `filesystem/attr.rs` (sidecar `fs_attr.toml`); единый резолвер `filesystem/path.rs` (`split`/`walk`/`walk_alias`); FindFirst/FindNext по `search_id` (DTA+0x0D)
 - INT 2Fh мультиплексные прерывания (DPMI, Windows)
 - INT 21h/AH=33h — break check (получить/установить/swap), boot drive, версия DOS (внимание: это НЕ INT 33h — мышь не реализована)
 - Механизм suspend/resume для неблокирующего ввода с клавиатуры
@@ -74,7 +75,8 @@
 ### Добавление новой функции DOS API
 1. Добавить обработку в `crate/dos/src/interrupts/dos/` (в соответствующий модуль `console.rs`, `file_ops.rs`, `dir.rs`, `find.rs`, `memory.rs`, `exec.rs`, `misc.rs`) или `bios.rs`/`ems.rs`
 2. Добавить в dispatch `interrupts/dos/dispatch.rs`, вектор в `interrupts/mod.rs` если новый вектор
-3. Обновить `docs/dos-api.md` и `README.md`
+3. Если нужна работа с путями/именами — использовать `filesystem/path.rs` (`split`/`walk`) и `attr.rs` (алиасы/атрибуты), а не ручные case-insensitive циклы
+4. Обновить `docs/dos-api.md` и `README.md`
 
 ### Добавление x87-инструкции
 1. Найти ESC-группу в `crate/x86/src/fpu/esc.rs` (dispatch_d8..dispatch_df)
@@ -159,9 +161,9 @@
 ```bash
 cargo build                               # Сборка
 cargo clippy                              # Линтер
-cargo test                                # Все тесты (x86 56 инт + 199 юнит, dos 14 инт + 6 юнит, emu_diag 5)
+cargo test --workspace                    # Все тесты (x86 199 юнит + 56 инт, dos 12 юнит + 28 инт, emu_diag 5)
 cargo test -p x86                         # Тесты CPU (обвязка tests/common/mod.rs, RUST_MIN_STACK не нужен)
-cargo test -p dos                         # Тесты DOS (loader/int21_file/path)
+cargo test -p dos                         # Тесты DOS (loader/path/find/lfn/int21)
 cargo run Run test/test2 --graphics       # Запуск DOS-программы
 cargo run Run test/build.bat --graphics   # Запуск BAT-файла
 cargo run Run app/XCOM/GO.COM --graphics -w C:\\XCOM

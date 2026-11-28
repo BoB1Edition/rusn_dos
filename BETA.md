@@ -24,12 +24,12 @@
 
 ### `dos` — DOS-оболочка
 - Загрузчики EXE/COM, PSP, EXE-хедер (`loader/`: com_loader, exe_loader, exe_header, psp)
-- Файловая система (многодисковая + устройства DOS, `filesystem/` разбит на модули)
+- Файловая система (многодисковая + устройства DOS, `filesystem/` разбит на модули: mod, types, path, device, find, search, attr — 8.3-алиасы LFN и DOS-атрибуты в sidecar `fs_attr.toml`; единый резолвер `path::split/walk`)
 - IVT, MCB, EMS (INT 67h), SYSVARS/List of Lists (INT 21h/AH=52h, `60:0026`)
 - EXEC: `ProcessManager` в `process.rs`, INT 21h AH=4Bh/4Dh
 - BAT-интерпретатор: `bat/runner/` (exec, commands, resolve, flow, types, util)
-- Прерывания: INT 08h–67h, INT 10h, INT 21h (AH=00h–6Ch), INT 2Fh
-- Тесты: `crate/dos/tests/` (loader_test / int21_file_test / path_test)
+- Прерывания: INT 08h–67h, INT 10h, INT 21h (AH=00h–6Ch, в т.ч. 29h/43h), INT 2Fh
+- Тесты: `crate/dos/tests/` (loader_test, path_test, find_test, lfn_test, int21_find_test, int21_file_test)
 
 ### `gui` — Графическое окно
 - Окно через minifb

@@ -86,7 +86,7 @@ Connects x86 CPU to DOS environment.
 | `ivt.rs` | IVT initialization (0x00000-0x003FF), internal handler routing via CS=0xF000 |
 | `interrupts/` | `dos/` (INT 21h subdir: dispatch, console, file_ops, dir, find, memory, exec, misc), `bios.rs` (INT 10h/12h/15h/16h/1Ah/08h), `ems.rs` (INT 67h EMS 4.0) |
 | `loader/` | `mod.rs` (dispatch COM/EXE, `load_executable`, `load_executable_in_place`, PSP-хелперы, `init_sysvars`), `com_loader`, `exe_loader`, `exe_header`, `psp` |
-| `filesystem/` | Multi-drive filesystem (`mod.rs`: `FileSystem` core; `types.rs`: `DiskDriver`, `DeviceKind`/`FileHandle`, `FoundFile`; `path.rs`: DOS→host path resolution + `resolve_device`; `device.rs`: handle I/O; `find.rs`: wildcard matching + 8.3 formatting + DTA search + `system_time_to_dos_datetime`; `search.rs`: PATH/program-location search helpers) |
+| `filesystem/` | Multi-drive filesystem (`mod.rs`: `FileSystem` core + LFN/attr layer; `types.rs`: `DiskDriver`, `DeviceKind`/`FileHandle`, `FoundFile`, `SearchHeader`/`SearchContext`; `path.rs`: DOS→host path resolution — `split`/`walk`/`walk_alias`/`LastComponent` + `resolve_device`; `device.rs`: handle I/O; `find.rs`: wildcard matching + 8.3 formatting + DTA search + `system_time_to_dos_datetime[_tz]`; `search.rs`: PATH/program-location search helpers; `attr.rs`: sidecar DOS-атрибутов и персистентных 8.3-алиасов LFN) |
 | `bat/runner/` | BAT-интерпретатор: `exec.rs` (run_batch/exec_line/run_command/run_external), `commands.rs` (встроенные команды), `resolve.rs` (resolve_command, PATH), `flow.rs` (Flow), `types.rs` (BatConfig/ShellState/PumpFn), `util.rs` |
 | `mcb.rs` | DOS Memory Control Block allocator (allocate/free/modify/coalesce) |
 | `consts.rs` | Memory size constants (DOS_MEMORY_SIZE, MCB, MAX_MCB_SEGMENT) |
@@ -116,7 +116,7 @@ File handles 0–4 are pre-registered as character devices:
 - 3 = AUX (COM1)
 - 4 = PRN (LPT1)
 
-Device names recognized: CON, NUL, COM1-4, LPT1-4, CLOCK$, EMMXXXX0, PRN, AUX. `resolve_device()` parses device names from DOS paths with path prefix and extension stripping. `match_pattern()` handles `*`/`?` wildcards. `format_83()` produces space-padded 8.3 names.
+Device names recognized: CON, NUL, COM1-4, LPT1-4, CLOCK$, EMMXXXX0, PRN, AUX. `resolve_device()` parses device names from DOS paths with path prefix and extension stripping. `match_pattern()` handles `*`/`?` wildcards. `format_83()` produces space-padded 8.3 names; for long host names the file system generates persistent 8.3 aliases (see `attr.rs`).
 
 ### `gui` — Window and Input
 
@@ -261,8 +261,12 @@ Multi-drive virtual filesystem with:
 - **File handles**: 0–4 pre-registered as CON/CON/CON/AUX/PRN. File handles 5+ for disk files.
 - **Device I/O**: CON writes to stdout, NUL discards data, PRN/AUX logs, CLOCK$/EMMXXXX0 ignored
 - **`resolve_device()`**: Parses DOS device names with path prefix stripping, trailing colon support, extension stripping
+- **Path resolution** (`path.rs`): unified `split()` → `{drive, comps, absolute}`, `walk()`/`walk_alias()` walks components case-insensitively (with `..` clamping to root), `LastComponent::{MustExist, MayBeMissing}` for open vs create. Drive-relative paths (`C:FOO`) resolve against the drive's CWD (Б138).
+- **8.3-алиасы / LFN** (`attr.rs`): host files with long/uppercase-hostile names are presented to the guest as deterministic persistent short names (`LONGFILENAME.TXT` → `LONGFI~1.TXT`), generated on first directory listing and stored in sidecar `<mount>/fs_attr.toml` (or `./state/<disk>/fs_attr.toml` on read-only hosts). `host_name_for_alias()` maps an alias back to the real host file for open/chdir. Sidecar files (`fs_attr.toml`/`*.tmp`/`.rusn_write_probe`) are invisible and inaccessible to the guest.
+- **DOS-атрибуты** (`attr.rs`): INT 21h/AH=43h get/set — explicit attributes live in the sidecar; without an explicit entry the attribute is derived from host metadata (`host_attr_pub`), and directories always report 0x10. Hidden files are filtered out of `FindFirst` when attr=0.
 - **`match_pattern()`**: Recursive wildcard matcher (`*` and `?`) for FindFirst/FindNext
-- **`format_83()`**: Space-padded 8.3 filename formatting
+- **`format_83()` / DTA**: FindFirst fills the full DTA header (drive, 8.3 template with `*`→`?`, attr, `search_id`); search contexts are keyed by `search_id` (not DTA address) so FindNext survives DTA moves (Б262). `FoundFile.name_83` carries the 8.3 (alias) name.
+- **`system_time_to_dos_datetime[_tz]()`**: epoch → DOS date/time word pair with optional TZ offset; used by AH=57h and FindFirst.
 
 ### Motherboard (`crate/bus/src/motherboard.rs`)
 

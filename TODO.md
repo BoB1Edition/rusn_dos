@@ -69,15 +69,27 @@
 - `[x]` INT 21h / AH=4Dh — получить код возврата ребёнка
 - `[x]` INT 21h / AH=50h/51h/62h — Set/Get PSP (два геттера — 51h и 62h)
 - `[x]` INT 21h / AH=52h — Get List of Lists (SYSVARS, инициализируется `sys.init_sysvars()` в loader/mod.rs)
-- `[ ]` INT 21h / AH=29h — parse filename (FCB) — реализован, проверить полноту
+- `[x]` INT 21h / AH=29h — parse filename (FCB): полный разбор диска/имени/расширения, флаги AL, `*`→`?` (28.11.2026)
+- `[x]` INT 21h / AH=43h — get/set file attributes: AL=00 (get), AL=01 (set через sidecar `fs_attr.toml`) (28.11.2026)
+- `[~]` INT 21h / AH=71h — long filename (LFN) API: **файловый слой готов** (персистентные 8.3-алиасы, открытие/поиск по ним), диспетчер не подключён
 - `[ ]` INT 21h / AH=39h — MKDIR
 - `[ ]` INT 21h / AH=3Ah — RMDIR
 - `[ ]` INT 21h / AH=59h — get extended error
 - `[ ]` INT 21h / AH=4B01h — EXEC load-only (возвращает CF=1/AX=1)
 - `[ ]` INT 21h / AH=4B03h — EXEC overlay (возвращает CF=1/AX=1)
 - `[ ]` INT 21h / AH=5Ch — file locking
-- `[ ]` INT 21h / AH=71h — long filename (LFN) API
 - `[ ]` INT 33h — мышь (не реализован; в README это было ошибочно отмечено как break-check)
+
+## 3.5. Файловая система: 8.3-алиасы, атрибуты, поиск
+
+- `[x]` Персистентные 8.3-алиасы длинных имён (`LONGFI~1.TXT`) — `filesystem/attr.rs` (28.11.2026)
+- `[x]` Sidecar `<mount>/fs_attr.toml` (атрибуты + алиасы), атомарная запись, merge при внешнем изменении
+- `[x]` Открытие/поиск по алиасу: `host_name_for_alias()`, `walk_alias()` (case-insensitive + обратный поиск)
+- `[x]` INT 21h/AH=43h: get/set атрибутов (set — в sidecar), hidden-фильтр FindFirst
+- `[x]` DTA-хедер FindFirst полностью (drive/шаблон/attr/search_id), контексты по `search_id` (Б262)
+- `[ ]` INT 21h/AH=71h — подключить LFN-функции диспетчера к готовому файловому слою
+- `[ ]` MKDIR/RMDIR (39h/3Ah) — требуются для установщиков
+- `[ ]` ATTRIB-совместимость с реальным DOS (сверка битов на DOSBox)
 
 ## 4. Периферия — Рефакторинг в плагинную систему
 
@@ -231,6 +243,7 @@
 - `[x]` `dos.rs` → `dos/` с модулями `dispatch`, `console`, `file_ops`, `dir`, `find`, `memory`, `exec`, `misc`
 - `[x]` `video.rs` → `video/` с модулями `core`, `dac`, `planar`, `render`, `peripheral`, `vbe`, `types`
 - `[x]` `dos.rs` → `dos/` + `filesystem/` разбит на `mod`, `types`, `path`, `device`, `find`, `search`; `loader/` на `com_loader`, `exe_loader`, `exe_header`, `psp`
+- `[x]` `filesystem/attr.rs` — sidecar DOS-атрибутов и персистентных 8.3-алиасов (LFN); `path.rs` — единый резолвер `split`/`walk`/`walk_alias`/`LastComponent` (28.11.2026)
 - `[x]` `system.rs` → выделен `crate/dos/src/process.rs` (`ProcessManager`, `ParentSnapshot` — EXEC-жизненный цикл)
 - `[x]` `bat/runner.rs` → подкаталог `bat/runner/` (`exec`, `commands`, `resolve`, `flow`, `types`, `util`)
 - `[x]` `system.rs` (x86) → `system/` (`control`, `flags`, `interrupt`, `io`, `misc`, `regs`)
@@ -248,7 +261,7 @@
 - `[ ]` GitHub Actions — build + test + lint (rustfmt + clippy)
 - `[ ]` Fuzz-тестирование декодера ModRM и опкодов
 - `[ ]` Интеграционные тесты: запуск реальных DOS .COM/.EXE через test.sh в CI
-- `[x]` Тесты DOS-крейта — добавлены `crate/dos/tests/` (loader_test 5, int21_file_test 2, path_test 7) + юнит-тесты
+- `[x]` Тесты DOS-крейта — добавлены `crate/dos/tests/`: loader_test (6), path_test (7), find_test (5), lfn_test (7), int21_find_test (1), int21_file_test (2) = 28 интеграционных + 12 юнит
 - `[x]` `RUST_MIN_STACK` больше НЕ нужен для x86-тестов (обвязка `common/mod.rs`, 1MB Motherboard)
 - `[ ]` Чистый clippy (см. ERRORS.md — осталось ~десятки предупреждений)
 
@@ -265,9 +278,11 @@
 - `[x]` docs/bus.md — описание трейтов Machine, Cpu, Peripheral, Display
 - `[x]` docs/dos-api.md — полный список поддерживаемых INT 21h функций
 - `[x]` docs/build.md — сборка, зависимости, конфигурация
+- `[x]` docs/filesystem.md — файловая система: диски, устройства, путь-резолвер, FindFirst, 8.3-алиасы (LFN), атрибуты (новый, 28.11.2026)
 - `[x]` README.md — главный README
-- `[x]` DESIGN.md — дизайн-документ (включая BAT, EXEC, FPU, stop-report)
+- `[x]` DESIGN.md — дизайн-документ (включая BAT, EXEC, FPU, stop-report, FS-резолвер)
 - `[x]` SKILL.md — описание навыков
 - `[x]` ERRORS.md — известные ошибки
 - `[x]` MEMORIES.md — проектная память (решения, хронология)
-- `[~]` docs/* синхронизация с последними изменениями (BAT, EXEC, env, PATH, CLI)
+- `[x]` STATUS.md — статус проекта: готовность, баги открыто/закрыто (новый, 28.11.2026)
+- `[x]` docs/* синхронизация с последними изменениями (BAT, EXEC, env, PATH, CLI, LFN/атрибуты, FindFirst)

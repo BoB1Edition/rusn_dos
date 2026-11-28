@@ -10,12 +10,16 @@
 4. Использовать `set_carry_flag(sys, true/false)` для указания ошибки
 5. Для ввода с клавиатуры: проверять `sys.machine.keyboard.pop_key()`, вызывать `sys.suspend_for_key(0x21)` если буфер пуст
 6. При необходимости: установить IVT запись в `ivt.rs`
+7. Для работы с путями/именами — использовать `filesystem/path.rs` (`split`/`walk`/`walk_alias`/`LastComponent`)
+   и `filesystem/attr.rs` (8.3-алиасы, DOS-атрибуты), НЕ писать ручные case-insensitive циклы
 
 ## После реализации
-Обновить: `docs/dos-api.md`, `README.md` (если пункт в списке возможностей), `TODO.md` (отметить готово)
+Обновить: `docs/dos-api.md`, `docs/filesystem.md` (если касается путей/имён/атрибутов), `README.md`
+(если пункт в списке возможностей), `TODO.md` (отметить готово), `STATUS.md` (сводный статус).
 
 ## Проверка
 ```bash
 cargo build
 cargo clippy
+cargo test --workspace
 ```

@@ -84,6 +84,22 @@ Device names are case-insensitive, ignore extensions (CON.TXT == CON), and strip
 
 All file handles 0–4 are pre-registered as character devices:
 
+## 8.3-алиасы и DOS-атрибуты (LFN)
+
+Хост может содержать длинные имена (`LONGFILENAME.TXT`), которые DOS-программы не видят. Файловая
+система решает это через `filesystem/attr.rs`:
+
+- **Генерация алиаса** — при первом листинге (FindFirst) `short_name()` создаёт детерминированный
+  8.3-алиас (`LONGFI~1.TXT`), сохраняет его в sidecar `<mount>/fs_attr.toml` и возвращает в DTA.
+- **Открытие по алиасу** — `host_name_for_alias()` находит реальный хост-файл; этот обратный поиск
+  подключён в единый резолвер `path::walk_alias()`. Благодаря этому `open "C:\LONGFI~1.TXT"` работает.
+- **Атрибуты** — AH=43h/AL=01 пишет атрибут в sidecar (`set_path_attributes()`); без явной записи
+  атрибут выводится из host-metadata. Hidden-файлы исключаются из FindFirst с attr=0.
+
+Правила для новых мест: не писать свои case-insensitive циклы и ручную генерацию коротких имён —
+используйте `path::split`/`walk`/`walk_alias` и `attr.rs`-хелперы. Служебные файлы sidecar
+(`fs_attr.toml`, `*.tmp`, `.rusn_write_probe`) невидимы гостю (листинг/open/create/delete).
+
 ## Registering a BIOS/DOS Interrupt Handler
 
 For software interrupts (INT 10h, 16h, 33h, etc.):

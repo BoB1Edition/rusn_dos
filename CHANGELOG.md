@@ -4,6 +4,69 @@ All notable changes to this project are documented here.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [2026-11-28] — LFN-алиасы, DOS-атрибуты, единый путевой резолвер, переработка FindFirst (aibranch)
+
+### Added
+
+- **8.3-алиасы для длинных имён (LFN на уровне файловой системы)** — `crate/dos/src/filesystem/attr.rs`:
+  детерминированные персистентные короткие имена (`LONGFI~1.TXT`) для длинных имён хоста; sidecar
+  `<mount>/fs_attr.toml` (при недоступном на запись хосте — `./state/<disk>/fs_attr.toml`).
+  Алиас генерируется при первом листинге (`FindFirst`), запоминается и переживает пересоздание
+  `FileSystem`; открытие/поиск по алиасу разрешают реальный хост-файл (`host_name_for_alias()`).
+  Аналог `LONGNAME~1.TXT` DOS поверх case-sensitive файловой системы хоста.
+- **DOS-атрибуты файлов через sidecar** — `AttrStore` (`fs_attr.toml`) + `FileSystem::path_attributes()`
+  / `set_path_attributes()`: INT 21h/AH=43h теперь поддерживает AL=00 (get) и AL=01 (set).
+  Установленные атрибуты (hidden, readonly, …) хранятся в sidecar и фильтруют FindFirst.
+- **Единый путевой резолвер** — `crate/dos/src/filesystem/path.rs`: `split()` (разбор
+  `[диск:]путь`, разделители `\`/`/`, `..`), `walk()`/`walk_alias()` (case-insensitive проход
+  компонент + обратный поиск по алиасам), `LastComponent::{MustExist, MayBeMissing}`.
+  Используется загрузчиками, файловой системой, BAT-интерпретатором (`resolve_command`,
+  `shell_exists`) и `src/app.rs` (`dos_path_to_host`). Корректно обрабатывает диск-относительные пути
+  `C:FOO` (относительно CWD диска C, Б138).
+- **FindFirst/FindNext переработаны** — DTA-хедер теперь пишется полностью (drive, 8.3-шаблон с
+  `*`→`?`, attr, `search_id` по адресу `DTA+0x0D`); контексты поиска ключуются по `search_id`,
+  а не по адресу DTA (Б262 — FindNext работает после переноса DTA); `SearchHeader`/`SearchContext`
+  в `filesystem/types.rs`, `FoundFile.name_83`.
+- **INT 21h/AH=29h (parse filename)** — полная FCB-реализация: пропуск разделителей (бит 0),
+  разбор диска (бит 1), имени (бит 2), расширения (бит 3), `*`→`?`, коды возврата (0/1), SI — на
+  первый неразобранный символ.
+- **EXEC: детерминированные Entry-флаги ребёнка** — `loader::init_program_flags()`:
+  EFLAGS = `IF | 0x02` (бит 1 взведён), TF/DF сброшены; юнит-тесты `program_entry_*` (Б73).
+- **Версионирование файлов** — в заголовках исходников появились метки `// Ver: N File: <путь>`
+  (сверка версий пути/тестов, коммит 4e48f94).
+- **Тестовые DOS-программы** — `test/probe_dta.asm` (зонд DTA/FindFirst), `test/probedt2.asm`
+  (сверка 8.3-алиасов с оракулом DOSBox-X `PROBE2.OUT`), `app/…/PROBE_DT.*`.
+
+### Changed
+
+- **Файловая система**: резолв путей целиком переведён на `split`/`walk` (вместо ручных
+  case-insensitive циклов); `find_first()`/`find_next()` возвращают `FoundFile` по `search_id`;
+  короткие имена в DTA — персистентные 8.3-алиасы (а не нативные длинные имена);
+  sidecar-файлы (`fs_attr.toml`, `.rusn_write_probe`, `*.tmp`) невидимы гостю
+  (листинг/open/create/delete запрещены, Б265).
+- **DOS-дата/время**: добавлен `system_time_to_dos_datetime_tz()` (сдвиг TZ в минутах),
+  `FileSystem::dos_datetime()`/`set_tz_offset_minutes()`.
+- **BAT-интерпретатор**: `resolve_command()`/`shell_exists()` переведены на общий резолвер
+  `split`+`walk` (case-insensitive, алиасы, `..`-кламп к корню).
+- **Тесты DOS** выросли: `crate/dos/tests/` — `loader_test.rs` (6), `path_test.rs` (7),
+  `find_test.rs` (5), `lfn_test.rs` (7), `int21_find_test.rs` (1), `int21_file_test.rs` (2) →
+  итого **28 интеграционных**; юнит-тестов в src — **12** (attr 4, find 2, loader 2, exe_header 1,
+  device 3).
+
+### Fixed
+
+- Открытие длинных хост-файлов по 8.3-имени, сгенерированному FindFirst (раньше — «File not found»).
+- `parse_filename` (AH=29h): некорректный разбор расширения/диска при частичных флагах.
+- Flags ребёнка при EXEC были «мусорными» (унаследованными) — теперь IF=1, остальные сброшены.
+
+### Notes
+
+- **AH=71h (LFN API)** на уровне INT 21h по-прежнему отсутствует в диспетчере — реализована
+  файловая часть (персистентные 8.3-алиасы, открытие/поиск по ним). Диспетчерский слой — отдельная
+  задача (см. TODO.md, docs/dos-api.md, docs/filesystem.md).
+- Новые тесты-зелёные: x86 — 199 юнит + 56 интеграционных; dos — 28 интеграционных + 12 юнит;
+  emu_diag — 5; падающих нет.
+
 ## [2026-11-25] — x87 FPU, единый stop-report, тесты (aibranch)
 
 ### Added

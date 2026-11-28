@@ -86,6 +86,22 @@ stop::halt / stop::halt_modrm   → build + finish
 - **`esc`** — диспетчер ESC-опкодов D8–DF (`execute_esc`): проверка CR0.EM/TS → #NM (в нашем случае halt+лог), декод ModRM, вызов операций, unmasked-исключение → halt+лог. Необработанные кодировки → `stop::halt_modrm(StopKind::FpuEsc, ...)`.
 - Каждое ESC-прерывание выполняет одну инструкцию x87; точность — отдельные юнит-тесты (arith 59, convert 42, f80 12, state 19, control 4, esc 34).
 
+### 10. Файловая система: единый резолвер пути, 8.3-алиасы, sidecar-атрибуты
+
+DOS-программы ждут 8.3-имена и DOS-атрибуты, а хост — case-sensitive ФС с длинными именами.
+Решение (28.11.2026):
+
+- **Единый резолвер** `path.rs`: `split`/`walk`/`walk_alias` — и файловая система, и BAT-интерпретатор,
+  и `src/app.rs` идут одним путём: разбор → проход компонент (case-insensitive) → обратный поиск
+  алиаса. Избавились от трёх ручных вариаций case-insensitive-циклов.
+- **Персистентные 8.3-алиасы**: при первом листинге длинное имя получает детерминированный короткий
+  алиас (`LONGFI~1.TXT`), который сохраняется в sidecar `<mount>/fs_attr.toml` и переживает
+  перезапуск. Открытие по алиасу (`host_name_for_alias`) находит реальный файл хоста.
+- **Атрибуты**: явный атрибут (AH=43h/AL=01) кладётся в sidecar; без явной записи атрибут выводится
+  из host-metadata (`host_attr_pub`) + признак директории (`0x10`). Служебные файлы sidecar невидимы гостю.
+- Итог: гость видит «нормальный DOS-каталог», хост остаётся нетронутым (sidecar-файлы
+  `.rusn_write_probe`/`fs_attr.toml`/`*.tmp` прячутся из листинга/open/create/delete).
+
 ## Поток выполнения
 
 ```
@@ -188,13 +204,30 @@ child_exit_code: u8 / child_exit_type: u8 — INT 21h/AH=4Dh
 
 ### FileSystem
 ```
-drivers: HashMap<char, DiskDriver>       — буква → диск
+drivers: HashMap<char, DiskDriver>       — буква → диск (+ AttrStore на диск)
 current_directories: HashMap<char, String>
+current_drive: char
 open_files: HashMap<u16, FileHandle>     — хендл → Disk/Device
-search_contexts: HashMap<u32, SearchContext>  — DTA → поиск
+next_handle: u16
+search_contexts: HashMap<u16, SearchContext>  — поиск по search_id (НЕ по адресу DTA, Б262)
+next_search_id: u16
+handle_paths: HashMap<u16, PathBuf>      — хендл → host-путь (для AH=57h/даты)
 program_drive / program_dir              — каталог запущенной программы
 search_path: Vec<(char, String)>         — каталоги PATH (поиск при открытии "голых" имён)
+tz_offset_minutes: i32                   — сдвиг TZ для DOS-даты/времени
+attr: HashMap<char, AttrStore>           — sidecar fs_attr.toml: атрибуты + 8.3-алиасы
+attr_enabled: bool                       — запись sidecar (для read-only/тестов)
 ```
+
+#### Пути, алиасы и атрибуты (filesystem/path.rs, attr.rs)
+
+- `split()` разбирает DOS-путь (диск, компоненты без пустых и `.`, `absolute`), разделители `\`/`/` равноправны.
+- `walk()`/`walk_alias()` идут по компонентам от корня тома, каждый компонент резолвится
+  case-insensitive + через обратный поиск 8.3-алиаса; `..` клампается к корню.
+  `LastComponent::MayBeMissing` — для create (последний компонент может отсутствовать).
+- Персистентные 8.3-алиасы (`LONGFI~1.TXT`) и DOS-атрибуты хранятся в `<mount>/fs_attr.toml`
+  (atomic write через `.tmp`+rename); при недоступном на запись хосте — `./state/<диск>/fs_attr.toml`.
+  Алиас детерминирован (`PREFIX~N.EXT`, суммарно ≤8) и персистится при первом листинге.
 
 ### ShellState (BAT-интерпретатор)
 ```
@@ -219,3 +252,4 @@ errorlevel: u8
 8. **Отладчик**: встроенный отладчик с брейкпоинтами
 9. **Трансцендентные x87** (FSIN/FCOS/FPTAN/FPATAN/F2XM1/FYL2X) и unmasked-исключения через IRQ (#NM)
 10. **Полные форматы трассы** DosBox/JSON (`TraceFormat::is_stub`), проброс `--trace-format`/`--stop-format` в CLI
+11. **INT 21h/AH=71h (LFN API)**: подключить диспетчер к готовому файловому слою (персистентные 8.3-алиасы, длинные имена); MKDIR/RMDIR (39h/3Ah) на базе `walk`/резолвера
