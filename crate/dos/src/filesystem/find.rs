@@ -1,4 +1,4 @@
-// Ver: 6 File: crate/dos/src/filesystem/find.rs
+// Ver: 10 File: crate/dos/src/filesystem/find.rs
 
 use std::fs;
 use std::time::SystemTime;
@@ -41,6 +41,22 @@ impl FileSystem {
                 self.search_contexts.remove(&oldest);
             }
         }
+    }
+
+    pub fn path_attributes(&self, dos_path: &str) -> Result<u8, String> {
+        let p = self.resolve_path(dos_path)?;
+        let md = fs::metadata(&p).map_err(|e| e.to_string())?;
+        let name = p
+            .file_name()
+            .map(|n| n.to_string_lossy().to_uppercase())
+            .unwrap_or_default();
+        let drive = self
+            .drivers
+            .iter()
+            .find(|(_, d)| p.starts_with(&d.root_path))
+            .map(|(k, _)| *k)
+            .unwrap_or(self.current_drive);
+        Ok(self.entry_attr(drive, &p, &name, &md))
     }
 
     /// INT 21h/AH=4Eh. `attr` — включающая маска из CX (Б156).
@@ -123,8 +139,8 @@ impl FileSystem {
         let template = make_template(mask);
 
         for (drv, comps, from_search) in candidates {
-            let driver = match self.drivers.get(&drv) {
-                Some(d) => d,
+            let root = match self.drivers.get(&drv) {
+                Some(d) => d.root_path.clone(),
                 None => continue,
             };
             let dir_path = {
@@ -142,7 +158,7 @@ impl FileSystem {
                     .collect();
                 let comp_refs: Vec<&str> = comps.iter().map(|s| s.as_str()).collect();
                 match super::path::walk(
-                    &driver.root_path,
+                    &root,
                     &base,
                     &comp_refs,
                     super::path::LastComponent::MustExist,
@@ -158,7 +174,7 @@ impl FileSystem {
             let mut entries: Vec<FoundFile> = Vec::new();
 
             // "." и ".." есть в любом каталоге, кроме корня тома.
-            if attr & ATTR_DIR != 0 && dir_path != driver.root_path {
+            if attr & ATTR_DIR != 0 && dir_path != root {
                 let (date, time) = fs::metadata(&dir_path)
                     .ok()
                     .and_then(|m| m.modified().ok())
@@ -180,14 +196,24 @@ impl FileSystem {
             if let Ok(read_dir) = fs::read_dir(&dir_path) {
                 for entry in read_dir.flatten() {
                     let raw = entry.file_name().to_string_lossy().to_uppercase();
-                    if !fcb_match(&name_fcb(&raw), &template) {
+                    // Б265: служебные файлы эмулятора гость не видит.
+                    if super::attr::is_internal(&raw) {
+                        continue;
+                    }
+                    let path = entry.path();
+
+                    // Б158: матчим и выдаём КОРОТКОЕ 8.3-имя (алиас из sidecar
+                    // или сгенерированный), а не сырое имя хоста (оракул: M=LONG* -> ERR).
+                    let short = self.short_name(drv, &path, &raw);
+                    if !fcb_match(&name_fcb(&short), &template) {
                         continue;
                     }
                     let md = match entry.metadata() {
                         Ok(m) => m,
                         Err(_) => continue,
                     };
-                    let a = host_attr(&raw, &md);
+                    // Атрибуты: явные из sidecar имеют приоритет (Б157/Б169).
+                    let a = self.entry_attr(drv, &path, &raw, &md);
                     if !attr_ok(a, attr) {
                         continue;
                     }
@@ -197,7 +223,7 @@ impl FileSystem {
                         .map(|t| self.dos_datetime(t))
                         .unwrap_or((0, 0));
                     entries.push(FoundFile {
-                        name_83: dta_name(&raw),
+                        name_83: short,
                         attr: a,
                         time,
                         date,
@@ -254,17 +280,6 @@ impl FileSystem {
             attr: c.attr,
             search_id: c.id,
         })
-    }
-
-    /// Атрибуты DOS для пути (INT 21h/AH=4300h) — тот же маппинг, что в поиске.
-    pub fn path_attributes(&self, dos_path: &str) -> Result<u8, String> {
-        let p = self.resolve_path(dos_path)?;
-        let md = fs::metadata(&p).map_err(|e| e.to_string())?;
-        let name = p
-            .file_name()
-            .map(|n| n.to_string_lossy().to_uppercase())
-            .unwrap_or_default();
-        Ok(host_attr(&name, &md))
     }
 }
 
@@ -353,24 +368,6 @@ fn fcb_match(name: &[u8; 11], tpl: &[u8; 11]) -> bool {
     (0..11).all(|i| tpl[i] == b'?' || tpl[i] == name[i])
 }
 
-/// Имя для DTA: ASCIZ "NAME.EXT", без паддинга (подтверждено оракулом).
-/// Обрезка 8.3 без манглинга — манглинг будет в T3.3.9 (Б158).
-fn dta_name(name: &str) -> String {
-    let up = name.to_ascii_uppercase();
-    let (b, e) = match up.find('.') {
-        Some(i) => (&up[..i], &up[i + 1..]),
-        None => (up.as_str(), ""),
-    };
-    let b: String = b.chars().take(8).collect();
-    let e: String = e.chars().take(3).collect();
-    if e.is_empty() {
-        b
-    } else {
-        let r = format!("{b}.{e}");
-        r
-    }
-}
-
 fn device_name(dos_path: &str) -> String {
     let p = if dos_path.len() >= 2 && dos_path.as_bytes()[1] == b':' {
         &dos_path[2..]
@@ -443,6 +440,11 @@ pub fn system_time_to_dos_datetime_tz(t: SystemTime, tz_offset_minutes: i32) -> 
 }
 
 #[inline]
+pub fn host_attr_pub(name: &str, md: &fs::Metadata) -> u8 {
+    host_attr(name, md)
+}
+
+#[inline]
 fn dos_date(y: u64, m: u64, d: i64) -> u16 {
     (((y - 1980) as u16) << 9) | ((m as u16) << 5) | (d as u16)
 }
@@ -484,14 +486,6 @@ mod tests {
                 "{mask} vs {name}"
             );
         }
-    }
-
-    #[test]
-    fn dta_name_is_asciz_not_padded() {
-        assert_eq!(dta_name("a.txt"), "A.TXT");
-        assert_eq!(dta_name("readme"), "README");
-        assert_eq!(dta_name("probe_dt.asm"), "PROBE_DT.ASM");
-        assert_eq!(dta_name("longfilename.txt"), "LONGFILE.TXT"); // манглинг — T3.3.9
     }
 
     #[test]

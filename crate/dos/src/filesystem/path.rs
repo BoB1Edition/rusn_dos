@@ -1,4 +1,4 @@
-// Ver: 3 File: crate/dos/src/filesystem/path.rs
+// Ver: 6 File: crate/dos/src/filesystem/path.rs
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
@@ -38,25 +38,29 @@ pub fn split(dos_path: &str) -> DosPath<'_> {
     DosPath { drive, comps, absolute }
 }
 
-/// Поиск имени в каталоге хоста без учёта регистра.
-/// Быстрый путь — точное совпадение; read_dir только при промахе.
-fn lookup_ci(dir: &Path, name: &str) -> Option<OsString> {
+fn lookup_ci<F>(dir: &Path, name: &str, alias: &mut F) -> Option<OsString>
+where
+    F: FnMut(&Path, &str) -> Option<OsString>,
+{
     if dir.join(name).exists() {
         return Some(OsString::from(name));
     }
-    let rd = std::fs::read_dir(dir).ok()?;
-    for ent in rd.flatten() {
-        if ent.file_name().to_string_lossy().eq_ignore_ascii_case(name) {
-            return Some(ent.file_name());
+    if let Ok(rd) = std::fs::read_dir(dir) {
+        for ent in rd.flatten() {
+            if ent.file_name().to_string_lossy().eq_ignore_ascii_case(name) {
+                return Some(ent.file_name());
+            }
         }
     }
-    None
+    alias(dir, name)
 }
 
-fn step(cur: &mut PathBuf, depth: &mut usize, comp: &str, may_missing: bool) -> Result<(), String> {
+fn step<F>(cur: &mut PathBuf, depth: &mut usize, comp: &str, may_missing: bool, alias: &mut F) -> Result<(), String>
+where
+    F: FnMut(&Path, &str) -> Option<OsString>,
+{
     match comp {
         "" | "." => Ok(()),
-        // Б145: кламп счётчиком глубины, без сравнения PathBuf и без ошибки.
         ".." => {
             if *depth > 0 {
                 cur.pop();
@@ -64,43 +68,33 @@ fn step(cur: &mut PathBuf, depth: &mut usize, comp: &str, may_missing: bool) -> 
             }
             Ok(())
         }
-        name => match lookup_ci(cur, name) {
-            Some(real) => {
-                cur.push(real);
-                *depth += 1;
-                Ok(())
-            }
-            None if may_missing => {
-                cur.push(name);
-                *depth += 1;
-                Ok(())
-            }
+        name => match lookup_ci(cur, name, alias) {
+            Some(real) => { cur.push(real); *depth += 1; Ok(()) }
+            None if may_missing => { cur.push(name); *depth += 1; Ok(()) }
             None => Err(format!("Path not found: {}", name)),
         },
     }
 }
 
-/// Единый переход по каталогам хоста.
-/// `base` — компоненты текущего каталога диска (пусто для абсолютного пути).
-/// Б143: base подаётся ПОКОМПОНЕНТНО, а не одной строкой с `\`.
-/// Б144: каждый компонент ищется без учёта регистра.
-pub fn walk(
-    root: &Path,
-    base: &[&str],
-    comps: &[&str],
-    last: LastComponent,
-) -> Result<PathBuf, String> {
+pub fn walk_alias<F>(root: &Path, base: &[&str], comps: &[&str], last: LastComponent, mut alias: F) -> Result<PathBuf, String>
+where
+    F: FnMut(&Path, &str) -> Option<OsString>,
+{
     let mut cur = root.to_path_buf();
     let mut depth = 0usize;
     for c in base {
-        step(&mut cur, &mut depth, c, false)?;
+        step(&mut cur, &mut depth, c, false, &mut alias)?;
     }
     let n = comps.len();
     for (i, c) in comps.iter().enumerate() {
         let may_missing = last == LastComponent::MayBeMissing && i + 1 == n;
-        step(&mut cur, &mut depth, c, may_missing)?;
+        step(&mut cur, &mut depth, c, may_missing, &mut alias)?;
     }
     Ok(cur)
+}
+
+pub fn walk(root: &Path, base: &[&str], comps: &[&str], last: LastComponent) -> Result<PathBuf, String> {
+    walk_alias(root, base, comps, last, |_, _| None)
 }
 
 fn resolve(fs: &FileSystem, dos_path: &str, last: LastComponent) -> Result<PathBuf, String> {
@@ -108,6 +102,9 @@ fn resolve(fs: &FileSystem, dos_path: &str, last: LastComponent) -> Result<PathB
         return Err("Empty path".to_string());
     }
     let p = split(dos_path);
+    if p.comps.last().is_some_and(|c| super::attr::is_internal(c)) {
+        return Err(format!("File not found: {}", dos_path));
+    }
     let drive = p.drive.unwrap_or(fs.current_drive);
     let driver = fs
         .drivers
@@ -121,7 +118,9 @@ fn resolve(fs: &FileSystem, dos_path: &str, last: LastComponent) -> Result<PathB
         cwd.split(['\\', '/']).filter(|c| !c.is_empty() && *c != ".").collect()
     };
 
-    walk(&driver.root_path, &base, &p.comps, last)
+    walk_alias(&driver.root_path, &base, &p.comps, last, |dir, name| {
+        fs.host_name_for_alias(drive, dir, name).map(OsString::from)
+    })
 }
 
 pub(super) fn resolve_path(fs: &FileSystem, dos_path: &str) -> Result<PathBuf, String> {

@@ -1,4 +1,4 @@
-// Ver: 4 File: ./crate/dos/src/interrupts/dos/file_ops.rs
+// Ver: 5 File: ./crate/dos/src/interrupts/dos/file_ops.rs
 use crate::filesystem::DeviceKind;
 use crate::interrupts::bios::tty_write;
 use crate::system::DosSystem;
@@ -211,15 +211,17 @@ pub fn file_attributes(sys: &mut DosSystem) {
                 sys.cpu.registers.set_ax(2);
             }
         },
-        0x01 => match sys.filesystem.resolve_path(&filename) {
-            Ok(path) if path.exists() => {
-                set_carry_flag(sys, false);
+        0x01 => {
+            let bits = sys.cpu.registers.cl();
+            match sys.filesystem.set_path_attributes(&filename, bits) {
+                Ok(()) => set_carry_flag(sys, false),
+                Err(e) => {
+                    log::error!("Set attributes failed: {}", e);
+                    set_carry_flag(sys, true);
+                    sys.cpu.registers.set_ax(2);
+                }
             }
-            _ => {
-                set_carry_flag(sys, true);
-                sys.cpu.registers.set_ax(2);
-            }
-        },
+        }
         _ => {
             set_carry_flag(sys, true);
             sys.cpu.registers.set_ax(1);
