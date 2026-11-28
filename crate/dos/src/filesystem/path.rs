@@ -1,4 +1,4 @@
-// Ver: 6 File: crate/dos/src/filesystem/path.rs
+// Ver: 7 File: crate/dos/src/filesystem/path.rs
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
