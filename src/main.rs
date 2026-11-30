@@ -1,4 +1,4 @@
-// Ver: 2 File: ./src/main.rs
+// Ver: 3 File: ./src/main.rs
 use clap::{Parser, Subcommand};
 use std::{env, error::Error, path::PathBuf};
 mod app;
@@ -10,8 +10,8 @@ mod stdin_bridge;
 struct Cli {
     #[command(subcommand)]
     command: Option<Commands>,
-    #[arg(short, long, default_value = "config.toml")]
-    config: PathBuf,
+    #[arg(short, long, value_name = "FILE")]
+    config: Option<PathBuf>,
     #[arg(long, default_value = "false")]
     no_log: bool,
     #[arg(short, long, default_value = "false")]
@@ -55,7 +55,7 @@ fn main() -> Result<(), Box<dyn Error>> {
 }
 
 fn run_main() -> Result<u8, Box<dyn Error>> {
-    env_logger::init();
+    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
     let cli = Cli::parse();
     if cli.max_call_depth == 0 || cli.max_call_depth > 255 {
         return Err("--max-call-depth must be in 1..=255".into());
@@ -105,14 +105,14 @@ fn run_program(
     program: PathBuf,
     startdir: PathBuf,
     workdir: PathBuf,
-    config: PathBuf,
+    config: Option<PathBuf>,
     no_log: bool,
     graphics: bool,
     no_stdin_keys: bool,
     max_call_depth: u16,
     program_args: Vec<String>,
 ) -> Result<u8, Box<dyn Error>> {
-    let app = app::App::load_from_file(config);
+    let app = app::App::load_from_file(config)?;
     if graphics {
         log::debug!("graphics");
         app.run_with_graphics(
@@ -137,7 +137,7 @@ fn run_program(
     }
 }
 
-fn run_window(config: PathBuf) -> Result<(), Box<dyn Error>> {
+fn run_window(config: Option<PathBuf>) -> Result<(), Box<dyn Error>> {
     todo!("run_window");
     Ok(())
 }

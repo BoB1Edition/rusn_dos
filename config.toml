@@ -36,3 +36,8 @@ read_only = false
 letter = "Z"
 path = "/tmp/mgk/"
 read_only = true
+
+[[drivers]]
+letter = "D"
+path = "./test2"
+read_only = false

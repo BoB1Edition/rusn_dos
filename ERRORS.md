@@ -1,9 +1,44 @@
 # ERRORS.md — Найденные ошибки и проблемные места
 
-> Проверка по состоянию кода на 28.11.2026 (коммит 4e48f94, ветка aibranch).
+> Проверка по состоянию кода на 30.11.2026 (ветка aibranch).
 > Пути и номера строк даны "как найдено" и могут сдвинуться при правках.
 
-## Статус предыдущего отчёта (25.11.2026)
+## Новые замечания (30.11.2026)
+
+### Конфигурация: собственный загрузчик вместо крейта `config` — РЕШЕНО
+
+- **Файлы:** `crate/emu_config/src/load.rs` (новый), `crate/emu_config/src/lib.rs` (Ver 3),
+  `src/app.rs` (Ver 7, `App::load_from_file`), `src/main.rs` (Ver 3).
+- **Что было:** битый/отсутствующий конфиг молча подменялся дефолтами (`log::warn` + `Self::default()`),
+  формат зависел от стороннего крейта `config` 0.15.27, `-w d:\` не переключал текущий диск.
+- **Что стало (закрытые пункты):**
+  - **Б99** — формат определяется содержимым: JSON (первый символ `{`), иначе TOML. `detect()`.
+  - **Б102** — битый конфиг — фатальная ошибка (`ConfigError::Toml/Json`), НЕ дефолты.
+  - **Q143=B** — явно указанный `-c FILE`, которого нет, — фатально; без `-c` отсутствие
+    `config.toml` допустимо (`read_if_exists` → дефолты).
+  - **Q144=A / Б271** — коллизия `path`/`PATH` в `[environment]` разрешается детерминированно
+    (побеждает лексикографически больший ИСХОДНЫЙ ключ, `log::warn` при отбрасывании).
+  - **Б269** — ключи environment нормализуются к верхнему регистру, `get()` регистронезависим.
+  - **Б272** — `-w/--workdir` с явным диском (`d:\`, `c:\dir`) делает его ТЕКУЩИМ диском
+    (`apply_workdir()` = `set_current_directory` + `set_current_drive`).
+- **Тесты:** `load.rs` 8 юнит (`detects_json_by_brace`, `detects_toml_by_default`,
+  `parses_both_formats_to_same_value`, `broken_toml_is_error`, `broken_json_is_typed_error`,
+  `read_missing_file_is_not_found`, `read_if_exists_missing_is_none`, `read_json_file_ok`);
+  `lib.rs` 3 (Б269/Б271/Q144); `app.rs` 4 новых (Q143, Б102, Б99, Б272).
+- Подробности: `docs/config.md`, CHANGELOG [2026-11-30].
+
+### 46. Ignored-тесты x86 «WRONG-BEHAVIOR / NOT-FIXED» — осознанные несоответствия
+
+- **Файлы:** `crate/x86/tests/` — `alu_test.rs`, `group_test.rs`, `stack_test.rs`, `system_test.rs`
+- **Severity:** LOW (тесты в `#[ignore]`, регрессию не ломают; фикс — отдельные задачи)
+- **Список:**
+  - Б13 / T2.1.3 — `arpl_in_real_mode_should_ud`: ARPL в real mode должен #UD, сейчас исполняется.
+  - Б16 / T0.3.5 — `int1_halts_explicitly`: INT1 (0xF1) — это исключение #DB, а не halt.
+  - Б203 / T2.2.2 — `das_*`: DAS при AL=9A, AF=0 должен давать AL=34, CF=1.
+  - T0.3.7 — `pop_rm_invalid_reg_should_ud`: 0x8F /1 — неверная кодировка, должна #UD через `fault()`.
+- Итого 5 ignored: alu 1, group 1, stack 1, system 2.
+
+## Статус предыдущего отчёта (28.11.2026)
 
 - ✅ **ИСПРАВЛЕНО #1** — RCL/RCR UB (`1u64 << 64`) — `shift.rs` на u128.
 - ✅ **ИСПРАВЛЕНО #2** — SHLD/SHRD UB при `imm=0` — `bit.rs::double_shift()` возвращает no-op при `count == 0 || count > w` (юнит-тесты `shld_count_zero_is_noop`/`shld_word_count_over_width_is_noop`).
@@ -205,8 +240,11 @@
 | CRITICAL | 0 (было 2; RCL/RCR и SHLD/SHRD закрыты) |
 | HIGH | 4 (#3 bounds, #4 PIC, #6 дата, #7 Peripheral) |
 | MEDIUM | 9 (#5 run_window, #9-#13, #15, #41, #43 LFN-диспетчер) |
-| LOW | 8 (#17, #18, #20, #22, #30, #42, #44 sidecar-атрибуты, #45 flush-merge) + clippy-стиль (#23-#27) |
+| LOW | 9 (#17, #18, #20, #22, #30, #42, #44 sidecar-атрибуты, #45 flush-merge, #46 ignored-тесты WRONG-BEHAVIOR) + clippy-стиль (#23-#27) |
 | Актуальные из старого | #28, #31, #33, #34, #35, #36, #37 |
-| Тестов падает (x86) | 0 (199 юнит + 56 интеграционных; обвязка common/mod.rs, RUST_MIN_STACK не нужен) |
-| Тестов падает (dos) | 0 (28 интеграционных + 12 юнит) |
+| Закрыто в 30.11.2026 | Б99, Б102, Б269, Б271, Б272, Q143=B, Q144=A (конфиг/workdir, см. выше) |
+| Тестов падает (x86) | 0 (199 юнит + 56 интеграционных; обвязка common/mod.rs, RUST_MIN_STACK не нужен; +5 ignored WRONG-BEHAVIOR) |
+| Тестов падает (dos) | 0 (36 интеграционных + 12 юнит) |
 | Тестов падает (emu_diag) | 0 (5 юнит) |
+| Тестов падает (emu_config) | 0 (11 юнит) |
+| Тестов падает (bin rusn_dos) | 0 (6 — все тесты app.rs: workdir/конфиг) |

@@ -15,7 +15,8 @@ rusn_dos — это мультисистемный эмулятор, напис�
 - **EMS 4.0**: INT 67h (выделение/освобождение/маппинг страниц)
 - **VGA**: Текстовый режим 80x25, Mode 13h (320x200x8), планарные режимы 0Dh/0Eh/10h/12h (16 цветов), DAC 18-bit палитра (256 цветов), VGA sequencer + graphics controller + CRTC + attribute controller, VBE (VESA BIOS Extensions: 640x480x256 / 800x600x256 / 1024x768x256 / 24-bit), порты 0x3C0-0x3DA, Input Status 1 (retrace timing), attribute flip-flop, рендеринг через minifb
 - **Клавиатура**: 8042, Set 1 scancodes, буфер BIOS, prev_keys (только новые нажатия), suspend/resume (re-dispatch) для неблокирующего ввода
-- **Окружение DOS**: переменные PATH/COMSPEC/PROMPT из `[environment]` в config.toml, блок окружения строится в PSP при загрузке
+- **Окружение DOS**: переменные PATH/COMSPEC/PROMPT из `[environment]` в config.toml (или JSON-конфиге), блок окружения строится в PSP при загрузке; ключи нормализуются (регистронезависимый `get()`, детерминизм коллизий)
+- **Конфигурация**: собственный загрузчик `emu_config::load` (вместо крейта `config`) — формат определяется по содержимому (JSON/TOML, Б99), типизованные ошибки `ConfigError`, явный `-c FILE` (отсутствие/битость — фатально), без `-c` — `config.toml`, при его отсутствии — дефолты; `-w d:\` переключает текущий диск (Б272)
 - **MCB**: DOS Memory Control Block — выделение/освобождение/изменение блоков памяти, коалесценция соседних свободных блоков; `init_sysvars()` инициализирует SYSVARS (List of Lists) в `60:0026`
 - **Графическое окно**: minifb, 60 FPS, маппинг клавиш
 - **Stdin Bridge**: crossterm raw-mode опрос клавиатуры через stdin в консольном режиме, маппинг US scancodes
@@ -49,7 +50,8 @@ RUST_LOG=debug cargo run Run test/test1
 │   │   ├── loader/      # com_loader, exe_loader, exe_header, psp, mod
 │   │   ├── filesystem/  # mod, types, path, device, find, search, attr (8.3-алиасы + атрибуты)
 │   │   └── process.rs   # ProcessManager (EXEC: start_child/finish_child, ParentSnapshot)
-│   ├── emu_config/   # Типы конфигурации (включая EnvironmentConfig, CpuConfig)
+│   ├── emu_config/   # Типы конфигурации (включая EnvironmentConfig, CpuConfig) + загрузчик load.rs (TOML/JSON)
+│   ├── gui/          # Графическое окно (minifb)
 │   ├── nes/          # (заглушка)
 │   ├── megadrive/    # (заглушка)
 │   ├── snes/         # (заглушка)
@@ -63,7 +65,7 @@ RUST_LOG=debug cargo run Run test/test1
 ├── test.sh           # Скрипт прогона целевых программ
 └── config.toml       # Конфигурация эмулятора
 ```
-## Текущее состояние (28.11.2026)
+## Текущее состояние (30.11.2026)
 
 - `rusn_dos Win` и запуск без подкоманды → `run_window()` — `todo!()` (см. ERRORS.md #5)
 - `--mount` объявлен в CLI, но не обрабатывается (ERRORS.md #20)
@@ -71,11 +73,14 @@ RUST_LOG=debug cargo run Run test/test1
 - x87 FPU: базовая арифметика/конверсия; трансцендентные не реализованы (docs/x87-fpu.md)
 - LFN: файловый слой готов (персистентные 8.3-алиасы, AH=43h get/set), INT 21h/AH=71h — не подключён (docs/filesystem.md)
 - INT 33h (мышь) не реализован
+- Конфиг: TOML/JSON по содержимому, ошибки фатальны (Б99/Б102, Q143=B), ключи environment нормализуются (Б269/Б271, Q144=A), `-w d:\` переключает диск (Б272) — docs/config.md
 - Сводка ошибок по состоянию кода — в `ERRORS.md`, сводный статус — в `STATUS.md`
 
 ## Конфигурация
 
-Эмулятор настраивается через `config.toml`:
+Эмулятор настраивается через `config.toml` (по умолчанию) или любой файл, переданный в `-c <FILE>`.
+Формат определяется по содержимому: файл, начинающийся с `{`, — JSON (пример `config.json`),
+иначе — TOML. Полное описание — в [`docs/config.md`](docs/config.md).
 
 ```toml
 title = "Biing!"
@@ -111,6 +116,11 @@ read_only = false
 letter = "Z"
 path = "/tmp/mgk/"
 read_only = true
+
+[[drivers]]
+letter = "D"
+path = "./test2"
+read_only = false
 ```
 
 ## CLI
@@ -123,7 +133,8 @@ SUBCOMMANDS:
   Win [--workdir <DIR>]
 
 OPTIONS:
-  -c, --config <FILE>        Путь к config.toml [default: config.toml]
+  -c, --config <FILE>        Путь к конфигу (TOML или JSON; формат по содержимому).
+                             Если не задан — читается config.toml; при его отсутствии — дефолты.
       --no-log               Отключить трассировку опкодов
       --graphics             Включить графическое окно
       --no-stdin-keys        Не читать stdin как клавиши (headless)
@@ -133,6 +144,11 @@ OPTIONS:
 
 Примечания:
 - `-s/--startdir` и `-w/--workdir` — параметры подкоманды `Run` (не глобальные).
+- `-c` опционален: без него читается `config.toml` (а при отсутствии файла — встроенные дефолты).
+  Явно указанный отсутствующий/битый конфиг — фатальная ошибка (exit code 1).
+- Формат конфига определяется содержимым: файл, начинающийся с `{`, разбирается как JSON, иначе
+  как TOML (см. `docs/config.md`).
+- `-w d:\` / `-w d:\dir` делает диск `D:` текущим (не просто задаёт его CWD).
 - Запуск `rusn_dos` без подкоманды (или с `Win`) сейчас ведёт в `run_window()` → `todo!()` (паника); реализация — отдельная задача (см. ERRORS.md #5).
 - `--mount` объявлен в CLI, но нигде не обрабатывается (см. ERRORS.md #20).
 
@@ -152,6 +168,7 @@ OPTIONS:
 - [DOS API reference](docs/dos-api.md)
 - [Файловая система: диски, пути, FindFirst, 8.3-алиасы (LFN), атрибуты](docs/filesystem.md)
 - [Сборка и настройка](docs/build.md)
+- [Конфигурация](docs/config.md)
 - [Портирование](docs/porting.md)
 - [Статус зрелости крейтов](ALFA.md)
 - [Цели и приоритеты](GOALS.md)
@@ -165,9 +182,10 @@ OPTIONS:
 ## Тестирование
 
 ```bash
-cargo test --workspace           # все тесты (x86 199 юнит + 56 инт, dos 12 юнит + 28 инт, emu_diag 5)
+cargo test --workspace           # все тесты (x86 199 юнит + 56 инт, dos 12 юнит + 36 инт, emu_config 11, emu_diag 5, bin 6)
 cargo test -p x86                # Тесты CPU (RUST_MIN_STACK НЕ нужен; обвязка crate/x86/tests/common/mod.rs)
-cargo test -p dos                # loader/path/find/lfn/int21 тесты
+cargo test -p dos                # loader/path/find/lfn/int21/open_search тесты
+cargo test -p emu_config         # загрузка конфига (TOML/JSON, ошибки, environment-ключи)
 cargo run Run test/chain.bat --graphics hello
 cargo run Run test/fail.bat --graphics
 cargo run Run test/recurce.bat --graphics --max-call-depth 3   # проверка лимита глубины

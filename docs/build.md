@@ -28,16 +28,19 @@ cargo build -p bus
 ## Тестирование
 
 ```bash
-# Все тесты (x86 199 юнит + 56 инт, dos 12 юнит + 28 инт, emu_diag 5).
-# ВАЖНО: cargo test в корне запускает только бинарник rusn_dos (2 теста);
+# Все тесты (x86 199 юнит + 56 инт, dos 12 юнит + 36 инт, emu_config 11, emu_diag 5, bin 6).
+# ВАЖНО: cargo test в корне запускает только бинарник rusn_dos (6 тестов);
 # для полного прогона workspace используйте --workspace.
 cargo test --workspace
 
 # Только x86 CPU (RUST_MIN_STACK не нужен — обвязка tests/common/mod.rs)
 cargo test -p x86
 
-# Только DOS (loader/path/find/lfn/int21)
+# Только DOS (loader/path/find/lfn/int21/open_search)
 cargo test -p dos
+
+# Конфигурация (TOML/JSON, ошибки, environment-ключи)
+cargo test -p emu_config
 
 # Диагностика
 cargo test -p emu_diag
@@ -67,8 +70,9 @@ RUST_LOG=debug cargo run Run test/simple.com
 # С указанием рабочей директории (DOS-вид, например для -w c:\\xcom)
 cargo run Run test/prog.exe -w c:\\xcom
 
-# С альтернативным конфигом
+# С альтернативным конфигом (TOML или JSON — формат по содержимому)
 cargo run Run test/prog.exe -c myconfig.toml
+cargo run Run test/prog.exe -c myconfig.json
 
 # Без опроса stdin как клавиатуры
 cargo run Run test/simple.com --no-stdin-keys
@@ -90,7 +94,8 @@ Commands:
   Win   Запуск в оконном режиме (заглушка, не реализована)
 
 Options:
-  -c, --config <FILE>        Путь к config.toml [default: config.toml]
+  -c, --config <FILE>        Путь к конфигу (TOML или JSON, формат по содержимому).
+                             Опционален: без него читается config.toml, при отсутствии — дефолты
       --no-log               Отключить трассировку опкодов
       --graphics             Включить графическое окно
       --no-stdin-keys        Не читать stdin как клавиши (headless)
@@ -100,6 +105,7 @@ Options:
 Run usage: rusn_dos Run <PROGRAM> [-s <DIR>] [-w <DIR>] [OPTIONS] [-- <args>...]
   -s, --startdir <DIR>   Поиск программы [default: ./]
   -w, --workdir <DIR>    DOS-рабочая директория [default: ./]
+                         (явный диск: d:\ или d:\dir — переключает ТЕКУЩИЙ диск, Б272)
 
 Win usage: rusn_dos Win [-w <DIR>] [OPTIONS]
 ```
@@ -107,6 +113,9 @@ Win usage: rusn_dos Win [-w <DIR>] [OPTIONS]
 Примечания:
 - `run_window()` (`Commands::Win` и запуск без подкоманды) — `todo!()` → паника. Реализация — отдельная задача (см. ERRORS.md #5).
 - `--mount` объявлен, но не используется (см. ERRORS.md #20).
+- Конфиг: формат определяется содержимым — файл, начинающийся с `{`, разбирается как JSON,
+  иначе как TOML (Б99). Явно указанный отсутствующий/битый `-c FILE` — фатальная ошибка (exit code 1,
+  Q143=B, Б102). Подробности — `docs/config.md`.
 
 Коды выхода (src/main.rs):
 - `0` — успешное завершение программы
@@ -114,7 +123,10 @@ Win usage: rusn_dos Win [-w <DIR>] [OPTIONS]
 - `<код программы>` — код выхода DOS-программы (после `run_main()` вызывается `process::exit`)
 - `101` — паника Rust
 
-## Конфигурация (config.toml)
+## Конфигурация (config.toml / config.json)
+
+Конфиг может быть в TOML или JSON — формат определяется содержимым (файл, начинающийся с `{`, —
+JSON), см. `docs/config.md`. Ошибки разбора/отсутствия явно заданного файла — фатальны.
 
 ```toml
 title = "Biing!"          # Заголовок окна
@@ -151,6 +163,11 @@ read_only = false         # Только чтение
 letter = "Z"
 path = "/tmp/mgk/"
 read_only = true
+
+[[drivers]]
+letter = "D"
+path = "./test2"
+read_only = false
 ```
 
 ### Секция `[environment]`
@@ -198,6 +215,7 @@ read_only = true
 - [Трейты и шина](docs/bus.md)
 - [DOS API](docs/dos-api.md)
 - [Файловая система: пути, FindFirst, 8.3-алиасы, атрибуты](docs/filesystem.md)
+- [Конфигурация: форматы, ошибки, environment, диски, workdir](docs/config.md)
 - [Портирование](docs/porting.md)
 - Корневые: `AGENTS.md`, `CHANGELOG.md`, `DESIGN.md`, `ERRORS.md`, `GOALS.md`, `MEMORIES.md`, `README.md`, `SKILL.md`, `STATUS.md`, `TODO.md`, `ALFA/BETA/PREALFA.md`
 

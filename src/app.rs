@@ -1,7 +1,6 @@
-// Ver: 6 File: ./src/app.rs
+// Ver: 7 File: ./src/app.rs
 use bus::Display;
 use bus::peripherals::keyboard::Keyboard;
-use config::{self, Config, File};
 use dos::bat::BatConfig;
 use dos::{DiskDriver, DosSystem, loader};
 use emu_config::{
@@ -264,20 +263,18 @@ impl App {
         Ok(())
     }
 
-    pub fn load_from_file(config: PathBuf) -> Self {
-        let conf_file = File::with_name(config.to_str().unwrap_or("config.toml"));
-        let conf = match Config::builder().add_source(conf_file).build() {
-            Ok(x) => x,
-            Err(err) => {
-                log::warn!("Error config: {}", err);
-                return Self::default();
-            }
-        };
-        match conf.try_deserialize() {
-            Ok(x) => x,
-            Err(err) => {
-                log::warn!("Result config: {}", err);
-                Self::default()
+    pub fn load_from_file(config: Option<PathBuf>) -> Result<Self, emu_config::ConfigError> {
+        match config {
+            Some(path) => emu_config::load::read(&path),
+            None => {
+                let path = Path::new("config.toml");
+                match emu_config::load::read_if_exists::<Self>(path)? {
+                    Some(app) => Ok(app),
+                    None => {
+                        log::info!("config.toml не найден — используются встроенные дефолты");
+                        Ok(Self::default())
+                    }
+                }
             }
         }
     }
@@ -383,10 +380,7 @@ impl App {
         ds.filesystem
             .set_search_path_from_env(self.environment.get("PATH").unwrap_or(""));
         self.setup_program_directory(&mut ds, &program)?;
-        let (target_drive, dos_path, explicit) = self.parse_workdir(&workdir);
-        if explicit || (!dos_path.is_empty() && dos_path != ".") {
-            let _ = ds.filesystem.set_current_directory(target_drive, &dos_path);
-        }
+        self.apply_workdir(&mut ds.filesystem, &workdir);
         let _raw = if !no_stdin_keys {
             crate::stdin_bridge::RawTerminal::try_enable()
         } else {
@@ -493,10 +487,7 @@ impl App {
         ds.filesystem
             .set_search_path_from_env(self.environment.get("PATH").unwrap_or(""));
         self.setup_program_directory(&mut ds, &program)?;
-        let (target_drive, dos_path, explicit) = self.parse_workdir(&workdir);
-        if explicit || (!dos_path.is_empty() && dos_path != ".") {
-            let _ = ds.filesystem.set_current_directory(target_drive, &dos_path);
-        }
+        self.apply_workdir(&mut ds.filesystem, &workdir);
         while !ds.cpu.halted && !ds.program_terminated {
             if !window.is_open() {
                 break;
@@ -507,6 +498,16 @@ impl App {
             log::info!("Program exited with code: {}", ds.exit_code);
         }
         Ok(ds.exit_code)
+    }
+
+    fn apply_workdir(&self, fs: &mut dos::filesystem::FileSystem, workdir: &Path) {
+        let (drive, dir, explicit) = self.parse_workdir(workdir);
+        if explicit || (!dir.is_empty() && dir != ".") {
+            match fs.set_current_directory(drive, &dir) {
+                Ok(()) => fs.set_current_drive(drive),
+                Err(e) => log::warn!("workdir {}:\\{}: {}", drive, dir, e),
+            }
+        }
     }
 }
 
@@ -533,5 +534,80 @@ mod tests {
         let (_, dir, explicit) = app.parse_workdir(Path::new("./"));
         assert!(!explicit);
         assert_eq!(dir, ".");
+    }
+
+    fn tmp_cfg(tag: &str) -> PathBuf {
+        std::env::temp_dir().join(format!("rusn_app_cfg_{}_{}.cfg", tag, std::process::id()))
+    }
+
+    /// Q143=B: явно указанный отсутствующий конфиг — фатально.
+    #[test]
+    fn explicit_missing_config_is_fatal() {
+        let p = tmp_cfg("missing");
+        let _ = std::fs::remove_file(&p);
+        assert!(App::load_from_file(Some(p)).is_err());
+    }
+
+    /// Б102: битый конфиг не подменяется дефолтами.
+    #[test]
+    fn broken_config_is_fatal() {
+        let p = tmp_cfg("broken");
+        std::fs::write(&p, "title = ").unwrap();
+        assert!(App::load_from_file(Some(p.clone())).is_err());
+        let _ = std::fs::remove_file(&p);
+    }
+
+    /// Б99: формат определяется содержимым, а не расширением/крейтом config.
+    #[test]
+    fn json_config_is_accepted() {
+        let p = tmp_cfg("json");
+        std::fs::write(&p, r#"{"title":"J"}"#).unwrap();
+        let app = App::load_from_file(Some(p.clone())).unwrap();
+        assert_eq!(app.title, "J");
+        let _ = std::fs::remove_file(&p);
+    }
+
+        /// Б272: -w d:\ обязан сделать D: ТЕКУЩИМ диском, а не только задать его cwd.
+    #[test]
+    fn workdir_switches_current_drive() {
+        let root = std::env::temp_dir().join(format!("rusn_workdir_{}", std::process::id()));
+        let c = root.join("C");
+        let d = root.join("D");
+        std::fs::create_dir_all(c.join("TASM").join("BIN")).unwrap();
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("TESTCMD.ASM"), b"x").unwrap();
+
+        let mut app = App::default();
+        app.drivers = vec![
+            DriverConfig {
+                letter: "C".into(),
+                path: c.to_string_lossy().into_owned(),
+                read_only: false,
+            },
+            DriverConfig {
+                letter: "D".into(),
+                path: d.to_string_lossy().into_owned(),
+                read_only: false,
+            },
+        ];
+
+        let mut fs = dos::filesystem::FileSystem::new();
+        fs.set_attr_store_enabled(false);
+        for drv in app.make_drivers() {
+            fs.add_driver(drv).unwrap();
+        }
+        // имитируем setup_program_directory: программа запущена с C:\TASM\BIN
+        fs.set_current_directory('C', "TASM\\BIN").unwrap();
+
+        app.apply_workdir(&mut fs, Path::new("d:\\"));
+
+        assert_eq!(fs.get_current_drive(), 'D', "текущий диск обязан переключиться");
+        assert_eq!(fs.get_current_directory('D'), Some(""));
+        assert!(
+            fs.resolve_path("TESTCMD.ASM").is_ok(),
+            "голое имя должно искаться на D:, а не в каталоге программы"
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

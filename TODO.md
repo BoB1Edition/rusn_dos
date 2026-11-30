@@ -227,7 +227,7 @@
 
 ## 9. Окружение и поиск программ
 
-- `[x]` `EnvironmentConfig` в `emu_config` (переменные, `get()`, `path_entries()`)
+- `[x]` `EnvironmentConfig` в `emu_config` (переменные, `get()` case-insensitive, ключи нормализуются в верхний регистр — Б269; детерминизм коллизий — Б271/Q144=A)
 - `[x]` Секция `[environment]` в config.toml (PATH/COMSPEC/PROMPT)
 - `[x]` `build_environment_block()` строит блок из переменных + динамический сегмент
 - `[x]` `App::resolve_program_path()` — поиск программы по PATH (COM/EXE/BAT)
@@ -235,6 +235,19 @@
 - `[x]` `find_first()` — перебор каталогов поиска (cwd → каталог программы → PATH)
 - `[x]` Наследование окружения при EXEC: `resolve_child_env_seg()` читает PSP+0x2C родителя при env=0 (loader/mod.rs); поиск окружения у родителя при env=0
 - `[ ]` `--mount` — флаг объявлен в CLI, но не обрабатывается (ERRORS.md #20)
+
+## 9.5. Конфигурация (загрузка и нормализация)
+
+- `[x]` Собственный загрузчик `emu_config/src/load.rs` (T0.7.1, 30.11.2026): формат по содержимому
+  (JSON при первом `{`, иначе TOML — Б99), `Format`, `ConfigError::{Io,Toml,Json}`,
+  `parse`/`read`/`read_if_exists`; крейт `config` удалён
+- `[x]` Ошибки конфига фатальны: явный `-c FILE` при отсутствии файла — ошибка (Q143=B); битый
+  конфиг — ошибка без дефолтов (Б102); без `-c` отсутствие `config.toml` → дефолты
+- `[x]` JSON-конфиг принимается (`config.json`); `-c/--config` опционален
+- `[x]` `-w d:\` / `-w d:\dir` переключает ТЕКУЩИЙ диск (Б272, `apply_workdir`)
+- `[x]` Юнит-тесты: `load.rs` (8), `lib.rs` environment (3), `app.rs` (4 новых)
+- `[ ]` Валидация схемы (неизвестные ключи/типы) — отдельный модуль по желанию
+- Документация: `docs/config.md` (новый, 30.11.2026)
 
 ## 10. Рефакторинг — Разбивка файлов на модули
 
@@ -261,8 +274,9 @@
 - `[ ]` GitHub Actions — build + test + lint (rustfmt + clippy)
 - `[ ]` Fuzz-тестирование декодера ModRM и опкодов
 - `[ ]` Интеграционные тесты: запуск реальных DOS .COM/.EXE через test.sh в CI
-- `[x]` Тесты DOS-крейта — добавлены `crate/dos/tests/`: loader_test (6), path_test (7), find_test (5), lfn_test (7), int21_find_test (1), int21_file_test (2) = 28 интеграционных + 12 юнит
+- `[x]` Тесты DOS-крейта — добавлены `crate/dos/tests/`: loader_test (6), path_test (7), find_test (5), lfn_test (7), int21_find_test (1), int21_file_test (2), open_search_test (8) = 36 интеграционных + 12 юнит
 - `[x]` `RUST_MIN_STACK` больше НЕ нужен для x86-тестов (обвязка `common/mod.rs`, 1MB Motherboard)
+- `[x]` Тесты конфигурации: `emu_config` — 11 юнит (load.rs 8 + lib.rs environment 3); бинарник — 6 (app.rs: workdir/конфиг)
 - `[ ]` Чистый clippy (см. ERRORS.md — осталось ~десятки предупреждений)
 
 ## 12. Документация
@@ -279,6 +293,7 @@
 - `[x]` docs/dos-api.md — полный список поддерживаемых INT 21h функций
 - `[x]` docs/build.md — сборка, зависимости, конфигурация
 - `[x]` docs/filesystem.md — файловая система: диски, устройства, путь-резолвер, FindFirst, 8.3-алиасы (LFN), атрибуты (новый, 28.11.2026)
+- `[x]` docs/config.md — загрузка конфигурации: форматы TOML/JSON, семантика ошибок, environment-ключи, диски, workdir (новый, 30.11.2026)
 - `[x]` README.md — главный README
 - `[x]` DESIGN.md — дизайн-документ (включая BAT, EXEC, FPU, stop-report, FS-резолвер)
 - `[x]` SKILL.md — описание навыков

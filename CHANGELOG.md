@@ -4,6 +4,53 @@ All notable changes to this project are documented here.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [2026-11-30] — Конфигурация: свой загрузчик TOML/JSON вместо крейта `config`, работа с environment-ключами, `-w d:\` переключает диск (aibranch)
+
+### Added
+
+- **Собственный загрузчик конфигурации** — `crate/emu_config/src/load.rs` (T0.7.1):
+  формат определяется содержимым, а не расширением (Б99): JSON, если текст начинается с `{`,
+  иначе TOML (`detect()`). API: `parse::<T>(&str)`, `read::<T>(&Path)`, `read_if_exists::<T>`,
+  тип ошибки `ConfigError::{Io, Toml, Json}` (Display/Error/source, `is_not_found()`).
+  Крейт `config` (0.15.27) удалён из зависимостей.
+- **Строгая семантика ошибок конфига**: явно указанный `-c FILE` при отсутствии файла — фатально
+  (Q143=B, тест `explicit_missing_config_is_fatal`); битый конфиг — фатально, без молчаливых
+  дефолтов (Б102, тест `broken_config_is_fatal`); JSON-конфиг принимается (тест
+  `json_config_is_accepted`). Без `-c` читается `config.toml`, при его отсутствии — встроенные
+  дефолты (`log::info`).
+- **Детерминированная нормализация переменных окружения** (lib.rs, Ver 3): ключи
+  `[environment]` приводятся к верхнему регистру, запрос по `get()` регистронезависим (Б269);
+  коллизии `path`/`PATH` разрешаются детерминированно — побеждает лексикографически больший
+  ИСХОДНЫЙ ключ с `log::warn` (Б271, Q144=A). Юнит-тесты
+  `environment_keys_are_case_insensitive` / `environment_duplicate_keys_are_deterministic`.
+- **`-w/--workdir` с явным диском переключает ТЕКУЩИЙ диск** (Б272): `apply_workdir()` после
+  `set_current_directory(d, dir)` вызывает `set_current_drive(d)`; тест
+  `workdir_switches_current_drive` (голое имя ищется на D:, а не в каталоге программы).
+- **`main.rs`**: `--config/-c <FILE>` стал опциональным (без default), `env_logger` с фильтром
+  `info` по умолчанию; ошибки загрузки конфига всплывают как код выхода 1.
+- **`config.toml`**: добавлен диск `D:` → `./test2` (read_write) — рабочая площадка LFN-зондов.
+
+### Changed
+
+- `emu_config` теперь зависит от `log`, `serde_json`, `toml` (вместо dev-only toml).
+- `App::load_from_file(config: Option<PathBuf>) -> Result<Self, emu_config::ConfigError>`
+  вместо `Self` с warn-дефолтами.
+- Версионирование файлов: `crate/emu_config/src/lib.rs` Ver 3, `crate/emu_config/src/load.rs` Ver 1,
+  `src/app.rs` Ver 7, `src/main.rs` Ver 3.
+
+### Fixed
+
+- Отсутствующий/битый конфиг больше не «тихо» подменяется дефолтами (Б102, Q143=B).
+- Работа с путями `-w d:\` и `-w d:\dir` на многодисковых конфигурациях.
+
+### Notes
+
+- Тесты зелёные: x86 — 199 юнит + 56 интеграционных (+5 ignored WRONG-BEHAVIOR),
+  dos — 12 юнит + 36 интеграционных (новый `open_search_test.rs` — 8), emu_config — 11 юнит
+  (новый `load.rs`), emu_diag — 5, бинарник — 6 (все тесты app.rs).
+- Новый документ `docs/config.md` — загрузка конфигурации: форматы, семантика ошибок,
+  environment-ключи, диски, workdir.
+
 ## [2026-11-28] — LFN-алиасы, DOS-атрибуты, единый путевой резолвер, переработка FindFirst (aibranch)
 
 ### Added

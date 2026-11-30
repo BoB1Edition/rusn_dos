@@ -50,19 +50,35 @@
 - `RUST_LOG=debug/trace` для логирования
 - `X86Cpu::new_with_tracer("logopcode.txt")` для трассировки опкодов
 - `--no-log` для отключения трассировки
-- `-w C:\\<dir>` для установки DOS-рабочей директории (в test.sh используется для biing/XCOM/TASM)
+- `-w C:\\<dir>` для установки DOS-рабочей директории (в test.sh используется для biing/XCOM/TASM); явный диск (`-w d:\`) переключает ТЕКУЩИЙ диск (Б272)
+- `-c <FILE>` для конфига (TOML/JSON по содержимому; явный отсутствующий/битый конфиг — фатальная ошибка, см. ERRORS.md Б102/Q143=B и docs/config.md)
 - `--max-call-depth N` для проверки рекурсивных .BAT (короткого флага нет; `-d` из старых заметок не существует)
 - Фатальная остановка — единый `StopReport` (текст/JSON) из `emu_diag`; снапшот регистров/префиксов/ModRM/FPU/порта/DOS
 - Трассировка форматов: `TraceFormat::{Default,Fixed,DosBox(стub),Json(стub)}` — DosBox/Json пока fallback на Default (`is_stub()`)
 - `/review` в коде: x87-останов (`StopKind::FpuEsc`) и `log::error` unmasked FPU-исключения — не «молчаливые» заглушки, а точки диагностики
 
 ### 7. Документирование/Документация
-
 - Основной язык русский
 - Основные документы пишутся на русском языке
 - Документация должна быть полной, включая указания почему именно так реализовано, как можно переделать при необходимости, примеры использования, какие тесты проводятся.
 - При обновлении функционала: синхронно обновлять `AGENTS.md`, `CHANGELOG.md`, `DESIGN.md`, `ERRORS.md`, `GOALS.md`, `README.md`, `SKILL.md`, `TODO.md`, `MEMORIES.md`, `ALFA.md`/`BETA.md`/`PREALFA.md`, `docs/*`
 - Проектная память: `MEMORIES.md` — ключевые решения, договорённости и хронология для быстрого воссоздания контекста агентами
+
+### 8. Конфигурация (`emu_config::load`)
+
+- Формат конфига определяется по содержимому, а не расширению (Б99): `load::detect()` — JSON,
+  если текст начинается с `{`, иначе TOML. Отдельные модули/функции разбора у дублировать нельзя.
+- API: `parse::<T>(&str)`, `read::<T>(&Path)`, `read_if_exists::<T>(&Path)`; ошибки — типизованный
+  `ConfigError::{Io, Toml, Json}` с `Display`/`source`/`is_not_found()`. Крейт `config` в проект
+  возвращать нельзя.
+- Семантика: явно переданный `-c FILE` при отсутствии файла — фатально (Q143=B); битый конфиг —
+  фатально, без дефолтов (Б102); без `-c` — `config.toml`, при отсутствии — встроенные дефолты.
+- Ключи `[environment]` нормализуются к верхнему регистру при разборе (Б269); коллизии
+  (`path`/`PATH`) разрешаются детерминированно с `log::warn` (Б271, Q144=A).
+- `-w/--workdir` вида `d:\` или `d:\dir` должен переключать ТЕКУЩИЙ диск (Б272): после
+  `set_current_directory` обязательно `set_current_drive`.
+- Тесты: `cargo test -p emu_config` (11 юнит: load.rs 8 + environment 3); регрессии конфига —
+  в `src/app.rs` (Q143/Б102/Б99/Б272).
 
 ## Типичные задачи
 
@@ -161,9 +177,10 @@
 ```bash
 cargo build                               # Сборка
 cargo clippy                              # Линтер
-cargo test --workspace                    # Все тесты (x86 199 юнит + 56 инт, dos 12 юнит + 28 инт, emu_diag 5)
+cargo test --workspace                    # Все тесты (x86 199 юнит + 56 инт, dos 12 юнит + 36 инт, emu_config 11, emu_diag 5, bin 6)
 cargo test -p x86                         # Тесты CPU (обвязка tests/common/mod.rs, RUST_MIN_STACK не нужен)
-cargo test -p dos                         # Тесты DOS (loader/path/find/lfn/int21)
+cargo test -p dos                         # Тесты DOS (loader/path/find/lfn/int21/open_search)
+cargo test -p emu_config                  # Тесты загрузки конфига (TOML/JSON, environment)
 cargo run Run test/test2 --graphics       # Запуск DOS-программы
 cargo run Run test/build.bat --graphics   # Запуск BAT-файла
 cargo run Run app/XCOM/GO.COM --graphics -w C:\\XCOM

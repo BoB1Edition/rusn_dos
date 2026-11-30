@@ -10,8 +10,8 @@
 - `crate/emu_diag` — лист-крейт диагностики: `StopKind`, `StopReport` (текст/JSON), снапшоты регистров/префиксов/ModRM/FPU/порта/DOS, `TraceFormat`/`StopFormat`; не знает про CPU/шину/DOS
 - `crate/dos` — DOS-оболочка: загрузчики EXE/COM, BAT-интерпретатор, файловая система (многодисковая + устройства DOS + поиск по PATH), IVT, MCB, EMS, SYSVARS, EXEC (AH=4Bh/4Dh), прерывания (INT 08h–67h)
 - `crate/gui` — графическое окно (minifb), клавиатура (scancode → DOS)
-- `crate/emu_config` — типы конфигурации (Resolution, MachineConfig, VideoConfig, SoundConfig, DriverConfig, CpuConfig, EnvironmentConfig)
-- `src/` — точка входа (clap CLI, subcommands Run/Win), конфигурация (config.toml), монтирование дисков, stdin_bridge (crossterm raw-mode), маршрутизация .BAT/.CMD
+- `crate/emu_config` — типы конфигурации (Resolution, MachineConfig, VideoConfig, SoundConfig, DriverConfig, CpuConfig, EnvironmentConfig) + загрузчик `load.rs` (формат по содержимому: JSON при первом `{`, иначе TOML; `ConfigError::{Io,Toml,Json}`, `read`/`read_if_exists`/`parse`; ошибки конфига фатальны)
+- `src/` — точка входа (clap CLI, subcommands Run/Win), загрузка конфига (config.toml/JSON, дефолты при отсутствии), монтирование дисков, stdin_bridge (crossterm raw-mode), маршрутизация .BAT/.CMD
 - максимальное избегание длинных более 300-400 строк файлов исходников, длинные файлы допустимы только если разбить файл логически совсем не возможно (`./crate/bus/src/peripherals/fonts_vga8x16.rs`) или на время беты, группировка по логике в отдельные каталоги
 - максимальное избегание god object где только можно
 - использование макросов для избегания дублирования кода приветствуется
@@ -56,7 +56,7 @@
 ### Тестирование x86 и DOS
 
 - Интеграционные тесты x86 — `crate/x86/tests/`, общая обвязка `common/mod.rs`: `boot(&[bytes])` (код в CODE_SEG 0x0800, стек 0x1000), `boot_at`, `emit`, `set_ivt`, `pushed_frame`, `run` (шаг до halt). Код кладётся ВНЕ IVT и стека — тесты не зависят от `RUST_MIN_STACK`, не используют полноразмерную видеопамять.
-- Тесты DOS — `crate/dos/tests/` (`loader_test.rs`, `int21_file_test.rs`, `path_test.rs`, `find_test.rs`, `lfn_test.rs`, `int21_find_test.rs`); юнит-тесты внутри модулей (`#[cfg(test)]`).
+- Тесты DOS — `crate/dos/tests/` (`loader_test.rs`, `int21_file_test.rs`, `path_test.rs`, `find_test.rs`, `lfn_test.rs`, `int21_find_test.rs`, `open_search_test.rs`); юнит-тесты внутри модулей (`#[cfg(test)]`).
 - Новый тест на опкод: функция в соответствующем тесте + массив байт в `boot()`; HLT (`0xF4`) в конце последовательности.
 
 ### Разработка BAT-интерпретатора
@@ -81,9 +81,10 @@
 
 ```bash
 cargo build
-cargo test --workspace   # все тесты (x86 199 юнит + 56 интеграционных, dos 12 юнит + 28 интеграционных, emu_diag 5)
+cargo test --workspace   # все тесты (x86 199 юнит + 56 интеграционных, dos 12 юнит + 36 интеграционных, emu_config 11, emu_diag 5, бинарник 6)
 cargo test -p x86     # интеграционные тесты CPU (обвязка common/mod.rs, RUST_MIN_STACK не нужен)
-cargo test -p dos     # loader/path/find/lfn/int21 тесты
+cargo test -p dos     # loader/path/find/lfn/int21/open_search тесты
+cargo test -p emu_config  # загрузка конфига (TOML/JSON, ошибки, environment-ключи)
 cargo test -p emu_diag
 cargo run Run test/test1
 cargo run Run test/test2 --graphics
@@ -110,7 +111,8 @@ RUST_LOG=debug cargo run Run test/test1
 - Устройства DOS: `tty_write()` — пишет и в VRAM и в stdout (используется INT 21h/AH=02h,06h,09h,0Ah, INT 10h/AH=0Eh в текстовом режиме)
 - Механизм suspend/resume для неблокирующего ввода: `SuspendedCall` в `system.rs` (re-dispatch через `dispatch(vector)`, не stack-unwind)
 - SYSVARS/List of Lists: `init_sysvars()` в `crate/dos/src/system.rs` (сегмент `60:0026`), INT 21h/AH=52h возвращает `sysvars_segment:offset`
-- Окружение DOS: `EnvironmentConfig` в `crate/emu_config` (переменные PATH/COMSPEC/PROMPT), строится в PSP через `build_environment_block()` в `crate/dos/src/loader/psp.rs`; поиск программ по PATH в `resolve_program_path()` (src/app.rs), `resolve_for_open()` (filesystem.rs), `path_entries()` (emu_config)
+- Окружение DOS: `EnvironmentConfig` в `crate/emu_config` (переменные PATH/COMSPEC/PROMPT; ключи нормализуются в верхний регистр, коллизии детерминированы — Б269/Б271), строится в PSP через `build_environment_block()` в `crate/dos/src/loader/psp.rs`; поиск программ по PATH в `resolve_program_path()` (src/app.rs), `resolve_for_open()` (filesystem.rs), `parse_search_path()` (`filesystem/path.rs`, используется app.rs/BAT)
+- Конфигурация: единый владелец разбора — `crate/emu_config/src/load.rs` (T0.7.1): формат по содержимому (JSON при первом `{`, иначе TOML — Б99), ошибки — `ConfigError::{Io,Toml,Json}`; явный `-c FILE` при отсутствии/битости — фатально (Q143=B/Б102), без `-c` допустимо отсутствие `config.toml` (дефолты); `-w <d>:\…` переключает текущий диск (Б272). НЕ добавлять сторонние крейты разбора конфига.
 - Ошибки: `Result<T, Box<dyn Error>>` в `src/`, `Result<T, String>` в `filesystem.rs`; коды выхода программы — `u8` (`App::run()`/`run_with_graphics()` возвращают `Result<u8, Box<dyn Error>>`, `main` завершается с кодом программы или 1 при ошибке эмулятора)
 
 ### Приоритетные направления

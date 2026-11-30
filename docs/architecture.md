@@ -13,7 +13,7 @@ rusn_dos is a multi-system emulator written in Rust. Its primary target is IBM P
 │  x86 crate       80386 CPU decoder/executor                │
 │  bus crate       Machine, Cpu, Peripheral, Memory          │
 │  gui crate       minifb window, keyboard input             │
-│  emu_config      Config types (Resolution, Video, Sound…)  │
+│  emu_config      Config types (Resolution, Video, Sound…), load (TOML/JSON) │
 │  nes/megadrive/…  stubs                                   │
 └──────────────────────────────────────────────────────────┘
 ```
@@ -122,16 +122,27 @@ Device names recognized: CON, NUL, COM1-4, LPT1-4, CLOCK$, EMMXXXX0, PRN, AUX. `
 
 minifb-based implementation of the `Display` trait. Tracks previous frame's keys to detect new presses. Keyboard mapping from minifb `Key` to DOS (scancode, ASCII) pairs via `minifb_to_dos()`. Implements `pump_events()` to re-display the last cached frame via `pump()` when 50ms have elapsed (keeps window alive during keyboard-wait suspend).
 
-### `emu_config` — Configuration Types
+### `emu_config` — Configuration Types and Loader
 
-Config types with serde deserialization:
+Config types with serde deserialization + the single config loader:
+
 - `Resolution` — host window size
 - `MachineConfig` — A20, EMS, DPMI, disable_change_flags
 - `VideoConfig` — type + available_types
 - `SoundConfig` — type + available_types
 - `CpuConfig` — name, type, features
 - `DriverConfig` — letter, path, read_only
-- `EnvironmentConfig` — DOS environment variables (PATH/COMSPEC/PROMPT): `get()` (case-insensitive), `path_entries()` (PATH → `(drive, dir)` pairs)
+- `EnvironmentConfig` — DOS environment variables (PATH/COMSPEC/PROMPT): keys normalized to
+  uppercase on parse (Б269), `get()` case-insensitive, duplicate keys resolved deterministically
+  with `log::warn` (Б271, Q144=A)
+- `load.rs` (T0.7.1, 30.11.2026) — format decided by content, not extension: JSON if the text
+  starts with `{`, otherwise TOML (`detect()`, Б99). `parse::<T>(&str)`, `read::<T>(&Path)`,
+  `read_if_exists::<T>(&Path)`; errors — typed `ConfigError::{Io,Toml,Json}` (`is_not_found()`).
+  Explicit `-c FILE` missing/broken — fatal (Q143=B, Б102); without `-c` a missing `config.toml`
+  means built-in defaults. See [docs/config.md](config.md).
+
+PATH splitting for program search lives in the DOS filesystem (`dos::filesystem::path::parse_search_path`
+→ `(drive, dir)` pairs), used by `src/app.rs` and the BAT interpreter.
 
 ## Interrupt Handling Flow
 

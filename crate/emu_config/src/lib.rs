@@ -1,7 +1,9 @@
-// Ver: 2 File: ./crate/emu_config/src/lib.rs
+// Ver: 3 File: ./crate/emu_config/src/lib.rs
 
 use std::collections::HashMap;
 use serde::{Deserialize, Serialize};
+pub mod load;
+pub use load::{ConfigError, Format};
 
 // ============================================================
 // Разрешение окна хоста
@@ -210,13 +212,28 @@ impl<'de> Deserialize<'de> for EnvironmentConfig {
     where
         D: serde::Deserializer<'de>,
     {
-        let raw = HashMap::<String, String>::deserialize(deserializer)?;
-        Ok(Self {
-            variables: raw
-                .into_iter()
-                .map(|(k, v)| (k.to_ascii_uppercase(), v))
-                .collect(),
-        })
+        let mut raw: Vec<(String, String)> = HashMap::<String, String>::deserialize(deserializer)?
+            .into_iter()
+            .collect();
+        // Q144=A: детерминированный порядок обхода. Побеждает лексикографически
+        // больший ИСХОДНЫЙ ключ (побайтовое сравнение: 'p' > 'P').
+        raw.sort_by(|a, b| a.0.cmp(&b.0));
+
+        let mut variables: HashMap<String, String> = HashMap::new();
+        let mut origin: HashMap<String, String> = HashMap::new();
+        for (k, v) in raw {
+            let key = k.to_ascii_uppercase();
+            if let Some(prev_key) = origin.insert(key.clone(), k.clone()) {
+                let prev_val = variables.get(&key).cloned().unwrap_or_default();
+                log::warn!(
+                    "[environment] два ключа '{}' и '{}' нормализуются в '{}'; \
+                     используется '{}' = '{}', отброшено '{}' = '{}'",
+                    prev_key, k, key, k, v, prev_key, prev_val
+                );
+            }
+            variables.insert(key, v);
+        }
+        Ok(Self { variables })
     }
 }
 
@@ -241,5 +258,13 @@ mod tests {
         let text = toml::to_string(&EnvironmentConfig { variables }).unwrap();
         assert!(text.contains("PATH = "), "{text}");
         assert!(!text.contains("[variables]"), "{text}");
+    }
+
+    /// Б271 + Q144=A: коллизия разрешается детерминированно.
+    /// 'p' (0x70) > 'P' (0x50) → побеждает строчный ключ.
+    #[test]
+    fn environment_duplicate_keys_are_deterministic() {
+        let cfg: EnvironmentConfig = toml::from_str("path = \"A\"\nPATH = \"B\"\n").unwrap();
+        assert_eq!(cfg.get("PATH"), Some("A"));
     }
 }

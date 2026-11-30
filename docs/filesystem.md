@@ -123,8 +123,10 @@ LFN-диспетчер (AH=71h) поверх этого слоя — TODO: фа�
 
 ## Тесты
 
-- Юнит: `attr.rs` (4), `find.rs` (2), `device.rs` (3), `loader/exe_header` — вместе с DOS-модулями.
-- Интеграционные: `crate/dos/tests/path_test.rs` (7) — резолвер путей; `find_test.rs` (5) —
+- Юнит: `attr.rs` (4), `find.rs` (2), `device.rs` (3), `loader/exe_header` — вместе с DOS-модулями,
+  итого 12 юнит на крейт.
+- Интеграционные (`crate/dos/tests/`, итого 36): `path_test.rs` (7) — резолвер путей; `find_test.rs` (5) —
   шаблоны/атрибуты; `lfn_test.rs` (7) — алиасы/персистентность/невидимость sidecar;
+  `open_search_test.rs` (8) — открытие «голых» имён и поиск по search-каталогам (ASM: создание в CWD);
   `int21_file_test.rs` (2), `int21_find_test.rs` (1); `loader_test.rs` (6).
 - DOS-зонды: `test/probe_dta.asm`, `test/probedt2.asm` (сверка 8.3-алиасов с DOSBox-X `PROBE2.OUT`).
