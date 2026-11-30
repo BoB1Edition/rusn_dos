@@ -1,4 +1,4 @@
-// Ver: 7 File: crate/dos/src/filesystem/path.rs
+// Ver: 8 File: crate/dos/src/filesystem/path.rs
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
@@ -184,4 +184,22 @@ pub fn normalize_dos(base: &[&str], comps: &[&str]) -> Vec<String> {
         }
     }
     out
+}
+
+pub fn parse_search_path(value: &str) -> Vec<(char, String)> {
+    value
+        .split(';')
+        .filter_map(|e| {
+            let e = e.trim();
+            let b = e.as_bytes();
+            if b.len() >= 2 && b[1] == b':' && b[0].is_ascii_alphabetic() {
+                Some((
+                    (b[0] as char).to_ascii_uppercase(),
+                    e[2..].trim_matches(['\\', '/']).to_string(),
+                ))
+            } else {
+                None
+            }
+        })
+        .collect()
 }

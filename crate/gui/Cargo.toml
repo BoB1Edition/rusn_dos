@@ -1,3 +1,5 @@
+# Ver: 1 File: ./crate/gui/Cargo.toml
+
 [package]
 name = "gui"
 version = "0.1.0"
@@ -5,4 +7,4 @@ edition = "2024"
 
 [dependencies]
 bus = { version = "0.1.0", path = "../bus" }
-minifb = "0.28.0"
+minifb = "0.29.0"

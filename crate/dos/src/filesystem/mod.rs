@@ -1,4 +1,4 @@
-// Ver: 7 File: crate/dos/src/filesystem/mod.rs
+// Ver: 8 File: crate/dos/src/filesystem/mod.rs
 use bus::Machine;
 use std::{collections::HashMap, fs, path::{Path, PathBuf}};
 
@@ -8,6 +8,7 @@ pub mod path;
 mod search;
 mod types;
 pub mod attr;
+pub use search::OpenSearch;
 
 pub use find::{system_time_to_dos_datetime, system_time_to_dos_datetime_tz};
 pub use path::resolve_device;
@@ -35,6 +36,8 @@ pub struct FileSystem {
     tz_offset_minutes: i32,
     attr: HashMap<char, attr::AttrStore>,
     attr_enabled: bool,
+    open_search: search::OpenSearch,
+    append_path: Vec<(char, String)>,
 }
 
 impl FileSystem {
@@ -54,6 +57,8 @@ impl FileSystem {
             tz_offset_minutes: 0,
             attr: HashMap::new(),
             attr_enabled: true,
+            open_search: search::OpenSearch::None,
+            append_path: Vec::new(),
         };
         fs.open_files.insert(0, FileHandle::Device(DeviceKind::Con)); // stdin
         fs.open_files.insert(1, FileHandle::Device(DeviceKind::Con)); // stdout

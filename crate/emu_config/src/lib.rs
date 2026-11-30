@@ -1,4 +1,4 @@
-// Ver: 1 File: ./crate/emu_config/src/lib.rs
+// Ver: 2 File: ./crate/emu_config/src/lib.rs
 
 use std::collections::HashMap;
 use serde::{Deserialize, Serialize};
@@ -179,7 +179,7 @@ impl Default for CpuConfig {
 }
 
 
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 #[serde(transparent)]
 pub struct EnvironmentConfig {
     pub variables: HashMap<String, String>,
@@ -203,21 +203,43 @@ impl EnvironmentConfig {
     pub fn get(&self, key: &str) -> Option<&str> {
         self.variables.get(&key.to_ascii_uppercase()).map(|s| s.as_str())
     }
-    pub fn path_entries(&self) -> Vec<(char, String)> {
-        self.get("PATH")
-            .unwrap_or("")
-            .split(';')
-            .filter_map(|e| {
-                let e = e.trim();
-                if e.len() >= 2 && e.chars().nth(1) == Some(':') {
-                    Some((
-                        e.chars().next().unwrap().to_ascii_uppercase(),
-                        e[2..].trim_matches(|c| c == '\\' || c == '/').to_string(),
-                    ))
-                } else {
-                    None
-                }
-            })
-            .collect()
+}
+
+impl<'de> Deserialize<'de> for EnvironmentConfig {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let raw = HashMap::<String, String>::deserialize(deserializer)?;
+        Ok(Self {
+            variables: raw
+                .into_iter()
+                .map(|(k, v)| (k.to_ascii_uppercase(), v))
+                .collect(),
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Б269: ключи из конфига нормализуются, как и ключ запроса.
+    #[test]
+    fn environment_keys_are_case_insensitive() {
+        let cfg: EnvironmentConfig = toml::from_str(r#"path = "C:\\TOOLS""#).unwrap();
+        assert_eq!(cfg.get("PATH"), Some("C:\\TOOLS"));
+        assert_eq!(cfg.get("path"), Some("C:\\TOOLS"));
+        assert_eq!(cfg.get("PaTh"), Some("C:\\TOOLS"));
+    }
+
+    /// Формат файла не изменился: плоская карта, ключи как есть.
+    #[test]
+    fn environment_serializes_flat() {
+        let mut variables = HashMap::new();
+        variables.insert("PATH".to_string(), "C:\\".to_string());
+        let text = toml::to_string(&EnvironmentConfig { variables }).unwrap();
+        assert!(text.contains("PATH = "), "{text}");
+        assert!(!text.contains("[variables]"), "{text}");
     }
 }

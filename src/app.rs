@@ -1,4 +1,4 @@
-// Ver: 5 File: ./src/app.rs
+// Ver: 6 File: ./src/app.rs
 use bus::Display;
 use bus::peripherals::keyboard::Keyboard;
 use config::{self, Config, File};
@@ -182,7 +182,9 @@ impl App {
             r
         };
 
-        for (letter, dos_dir) in self.environment.path_entries() {
+        for (letter, dos_dir) in
+            dos::filesystem::path::parse_search_path(self.environment.get("PATH").unwrap_or(""))
+        {
             let cfg =
                 match self.drivers.iter().find(|d| {
                     d.letter.chars().next().map(|c| c.to_ascii_uppercase()) == Some(letter)
@@ -515,8 +517,14 @@ mod tests {
     #[test]
     fn workdir_drive_root_is_explicit() {
         let app = App::default();
-        assert_eq!(app.parse_workdir(Path::new("C:\\")), ('C', String::new(), true));
-        assert_eq!(app.parse_workdir(Path::new("c:/")), ('C', String::new(), true));
+        assert_eq!(
+            app.parse_workdir(Path::new("C:\\")),
+            ('C', String::new(), true)
+        );
+        assert_eq!(
+            app.parse_workdir(Path::new("c:/")),
+            ('C', String::new(), true)
+        );
     }
 
     #[test]

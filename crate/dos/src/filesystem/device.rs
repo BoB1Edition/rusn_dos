@@ -1,4 +1,4 @@
-// Ver: 4 File: crate/dos/src/filesystem/device.rs
+// Ver: 5 File: crate/dos/src/filesystem/device.rs
 
 use std::fs::{File as StdFile, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
@@ -46,7 +46,7 @@ impl super::FileSystem {
             log::info!("Opened virtual device: {:?}", device);
             return Ok(handle);
         }
-        let local_path = self.resolve_for_open(dos_path, access_mode)?;
+        let local_path = self.resolve_for_open(dos_path)?;
 
         // INT 21h/AH=3Dh ОТКРЫВАЕТ существующий файл. Создание — только AH=3Ch.
         if !local_path.exists() {

@@ -1,4 +1,4 @@
-// Ver: 1 File: ./src/main.rs
+// Ver: 2 File: ./src/main.rs
 use clap::{Parser, Subcommand};
 use std::{env, error::Error, path::PathBuf};
 mod app;

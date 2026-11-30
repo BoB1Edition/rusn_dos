@@ -1,4 +1,4 @@
-# Ver: 1 File: ./crate/emu_config/Cargo.toml
+# Ver: 2 File: ./crate/emu_config/Cargo.toml
 
 [package]
 name = "emu_config"
@@ -7,3 +7,6 @@ edition = "2024"
 
 [dependencies]
 serde = { version = "1.0.229", features = ["derive", "serde_derive"] }
+
+[dev-dependencies]
+toml = "1.2.3+spec-1.1.0"

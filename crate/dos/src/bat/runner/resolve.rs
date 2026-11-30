@@ -1,4 +1,4 @@
-// Ver: 5 File: crate/dos/src/bat/runner/resolve.rs
+// Ver: 6 File: crate/dos/src/bat/runner/resolve.rs
 
 use std::path::PathBuf;
 
@@ -6,24 +6,9 @@ use super::util::find_ci;
 
 impl super::Runner {
     pub(crate) fn path_entries(&self) -> Vec<(char, String)> {
-        self.state
-            .env
-            .get("PATH")
-            .map(|s| s.as_str())
-            .unwrap_or("")
-            .split(';')
-            .filter_map(|e| {
-                let e = e.trim();
-                if e.len() >= 2 && e.chars().nth(1) == Some(':') {
-                    Some((
-                        e.chars().next().unwrap().to_ascii_uppercase(),
-                        e[2..].trim_matches(['\\', '/']).to_string(),
-                    ))
-                } else {
-                    None
-                }
-            })
-            .collect()
+        crate::filesystem::path::parse_search_path(
+            self.state.env.get("PATH").map(|s| s.as_str()).unwrap_or(""),
+        )
     }
 
     pub(crate) fn host_parent_dos(&self, path: &std::path::Path) -> Option<(char, String)> {

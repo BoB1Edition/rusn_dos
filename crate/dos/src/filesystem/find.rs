@@ -1,4 +1,4 @@
-// Ver: 10 File: crate/dos/src/filesystem/find.rs
+// Ver: 11 File: crate/dos/src/filesystem/find.rs
 
 use std::fs;
 use std::time::SystemTime;
@@ -115,11 +115,9 @@ impl FileSystem {
             .map(|s| s.to_string())
             .collect();
 
-        let bare = !(dos_path.contains('\\')
-            || dos_path.contains('/')
-            || (dos_path.len() >= 2 && dos_path.as_bytes()[1] == b':'));
-
-        let candidates: Vec<(char, Vec<String>, bool)> = if bare {
+        let bare = super::search::is_bare_name(dos_path);
+        let use_search = bare && self.open_search() == super::search::OpenSearch::Append;
+        let candidates: Vec<(char, Vec<String>, bool)> = if use_search {
             self.search_candidates()
                 .into_iter()
                 .map(|(d, dir)| {
