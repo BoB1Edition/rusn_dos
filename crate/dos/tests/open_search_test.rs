@@ -1,4 +1,4 @@
-// Ver: 1 File: crate/dos/tests/open_search_test.rs
+// Ver: 2 File: crate/dos/tests/open_search_test.rs
 use dos::filesystem::OpenSearch;
 use dos::{DiskDriver, FileSystem};
 use std::path::PathBuf;
@@ -135,4 +135,20 @@ fn append_path_overrides_path() {
     fs.set_append_path_from_env("C:\\TOOLS");
     assert!(fs.open_file("DATA.ASM", 0).is_ok());
     let _ = std::fs::remove_dir_all(&r);
+}
+
+#[test]
+fn config_dictionary_matches_open_search_parser() {
+    use emu_config::FilesystemConfig;
+    for s in FilesystemConfig::OPEN_SEARCH {
+        assert!(OpenSearch::parse(s).is_some(), "конфиг знает '{s}', DOS — нет");
+    }
+    for v in [OpenSearch::None, OpenSearch::Append] {
+        assert!(
+            FilesystemConfig::OPEN_SEARCH
+                .iter()
+                .any(|s| OpenSearch::parse(s) == Some(v)),
+            "DOS знает {v:?}, конфиг — нет"
+        );
+    }
 }

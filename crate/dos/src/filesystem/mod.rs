@@ -1,4 +1,4 @@
-// Ver: 8 File: crate/dos/src/filesystem/mod.rs
+// Ver: 9 File: crate/dos/src/filesystem/mod.rs
 use bus::Machine;
 use std::{collections::HashMap, fs, path::{Path, PathBuf}};
 
@@ -150,7 +150,21 @@ impl FileSystem {
     pub fn dos_datetime(&self, t: std::time::SystemTime) -> (u16, u16) {
         system_time_to_dos_datetime_tz(t, self.tz_offset_minutes)
     }
-        /// Q85: в тестах отключаем запись sidecar.
+
+    pub fn apply_config(&mut self, cfg: &emu_config::FilesystemConfig) {
+        self.set_attr_store_enabled(!cfg.attr_store.trim().eq_ignore_ascii_case("off"));
+        self.set_tz_offset_minutes(cfg.tz_offset_minutes);
+        match OpenSearch::parse(&cfg.open_search) {
+            Some(mode) => self.set_open_search(mode),
+            None => log::warn!(
+                "open_search '{}' не распознан, остаётся {:?}",
+                cfg.open_search,
+                self.open_search
+            ),
+        }
+        self.set_append_path_from_env(&cfg.append_path.join(";"));
+    }
+
     pub fn set_attr_store_enabled(&mut self, on: bool) {
         self.attr_enabled = on;
     }

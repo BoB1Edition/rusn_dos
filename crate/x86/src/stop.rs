@@ -1,4 +1,4 @@
-// Ver: 1 File: ./crate/x86/src/stop.rs
+// Ver: 2 File: ./crate/x86/src/stop.rs
 
 //! Единая точка построения отчёта и фатальной остановки (Q8=C).
 //! Заменяет четыре прежних дубля halt-логики.
@@ -44,14 +44,12 @@ pub fn build(cpu: &X86Cpu, kind: StopKind, detail: impl Into<String>) -> StopRep
     r.prefixes = prefix_snap(cpu);
     r.regs = regs_snap(cpu);
     r.fpu = Some(fpu_snap(cpu));
+    r.model = Some(cpu.model().name().to_string());
     r
 }
 
-/// Зафиксировать отчёт: лог + состояние + сброс трассы.
-/// В T0.4 поведение прежнего halt сохраняется (halted=true);
-/// разделение idle/stop включается в T0.2 (Q42).
 pub fn finish(cpu: &mut X86Cpu, report: StopReport) {
-    log::error!("{}", report.to_text());
+    log::error!("{}", cpu.stop_format().render(&report));
     cpu.stop = Some(report);
     cpu.halted = true;
     let _ = cpu.tracer.flush();
@@ -71,4 +69,37 @@ pub fn halt_modrm(cpu: &mut X86Cpu, kind: StopKind, detail: impl Into<String>, m
         rm: modrm.rm_field,
     });
     finish(cpu, report);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use emu_diag::StopFormat;
+
+    /// Отчёт обязан показывать модель CPU (поле model было всегда None).
+    #[test]
+    fn build_fills_cpu_model() {
+        let mut cpu = X86Cpu::new();
+        cpu.set_model(crate::model::CpuModel::I80386);
+        let r = build(&cpu, StopKind::Opcode, "test");
+        assert_eq!(r.model.as_deref(), Some("i80386"));
+    }
+
+    #[test]
+    fn stop_format_defaults_to_text_and_is_settable() {
+        let mut cpu = X86Cpu::new();
+        assert_eq!(cpu.stop_format(), StopFormat::Text);
+        cpu.set_stop_format(StopFormat::Json);
+        assert_eq!(cpu.stop_format(), StopFormat::Json);
+    }
+
+    /// Ровно то выражение, которое использует finish().
+    #[test]
+    fn stop_format_selects_rendering() {
+        let mut cpu = X86Cpu::new();
+        let r = build(&cpu, StopKind::Opcode0F, "0F AFh");
+        assert!(cpu.stop_format().render(&r).starts_with("=== STOP:"));
+        cpu.set_stop_format(StopFormat::Json);
+        assert!(cpu.stop_format().render(&r).starts_with('{'));
+    }
 }

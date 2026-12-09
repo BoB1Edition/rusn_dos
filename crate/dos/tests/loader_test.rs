@@ -3,6 +3,7 @@ use dos::{loader::{com_loader::ComLoader, exe_loader::ExeLoader}};
 use emu_config::{EnvironmentConfig, MachineConfig};
 use dos::consts::{MAX_MCB_SEGMENT, MCB_SIGNATURE_LAST};
 use dos::mcb::{self, MCB};
+use x86::cpu::X86Cpu;
 
 fn tmp(tag: &str) -> std::path::PathBuf {
     let p = std::env::temp_dir().join(format!("rusn_dos_load_{}_{}.bin", tag, std::process::id()));
@@ -35,7 +36,7 @@ fn exe_loads_image_from_header() {
     let mut l = ExeLoader::from_file(&p).unwrap();
     let sys = l
         .exec(
-            true,
+            X86Cpu::new(),
             &MachineConfig::default(),
             &EnvironmentConfig::default(),
             vec![],
@@ -56,7 +57,7 @@ fn exe_truncated_image_is_rejected() {
     let mut l = ExeLoader::from_file(&p).unwrap();
     assert!(
         l.exec(
-            true,
+            X86Cpu::new(),
             &MachineConfig::default(),
             &EnvironmentConfig::default(),
             vec![]
@@ -73,7 +74,7 @@ fn exe_too_big_for_conventional_memory_is_rejected() {
     let mut l = ExeLoader::from_file(&p).unwrap();
     assert!(
         l.exec(
-            true,
+            X86Cpu::new(),
             &MachineConfig::default(),
             &EnvironmentConfig::default(),
             vec![]
@@ -90,7 +91,7 @@ fn com_over_64kb_is_rejected() {
     let l = ComLoader::from_file(&p).unwrap();
     assert!(
         l.exec(
-            true,
+            X86Cpu::new(),
             &MachineConfig::default(),
             &EnvironmentConfig::default(),
             vec![]
@@ -107,7 +108,7 @@ fn com_max_size_loads() {
     let l = ComLoader::from_file(&p).unwrap();
     let sys = l
         .exec(
-            true,
+            X86Cpu::new(),
             &MachineConfig::default(),
             &EnvironmentConfig::default(),
             vec![],
@@ -126,7 +127,7 @@ fn exe_exact_fit_uses_last_mcb_and_no_free_block() {
     let mut l = ExeLoader::from_file(&p).unwrap();
     let sys = l
         .exec(
-            true,
+            X86Cpu::new(),
             &MachineConfig::default(),
             &EnvironmentConfig::default(),
             vec![],
@@ -140,5 +141,32 @@ fn exe_exact_fit_uses_last_mcb_and_no_free_block() {
     assert_eq!(m.size, 0x10 + (MAX_MCB_SEGMENT - 0x1000));
     assert_eq!(mcb::max_available(&sys.machine, sys.first_mcb_segment), 0);
 
+    let _ = std::fs::remove_file(&p);
+}
+
+/// T0.7.3: загрузчик обязан использовать ПЕРЕДАННЫЙ CPU, а не создавать свой.
+#[test]
+fn exe_loader_uses_provided_cpu() {
+    let p = write("cpu_exe", &mz(10, 0, 0, 5120));
+    let mut cpu = X86Cpu::new();
+    cpu.set_model(x86::model::CpuModel::I80386);
+    let mut l = ExeLoader::from_file(&p).unwrap();
+    let sys = l
+        .exec(cpu, &MachineConfig::default(), &EnvironmentConfig::default(), vec![])
+        .unwrap();
+    assert_eq!(sys.cpu.model(), x86::model::CpuModel::I80386);
+    let _ = std::fs::remove_file(&p);
+}
+
+#[test]
+fn com_loader_uses_provided_cpu() {
+    let p = write("cpu_com", &[0x90, 0xF4]);
+    let mut cpu = X86Cpu::new();
+    cpu.set_model(x86::model::CpuModel::I80286);
+    let l = ComLoader::from_file(&p).unwrap();
+    let sys = l
+        .exec(cpu, &MachineConfig::default(), &EnvironmentConfig::default(), vec![])
+        .unwrap();
+    assert_eq!(sys.cpu.model(), x86::model::CpuModel::I80286);
     let _ = std::fs::remove_file(&p);
 }

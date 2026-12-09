@@ -9,7 +9,7 @@ edition = "2024"
 bus = { version = "0.1.0", path = "../bus" }
 x86 = { version = "0.1.0", path = "../x86" }
 emu_diag = { version = "0.1.0", path = "../emu_diag" }
-log = { version = "0.4.33", features = ["std"] }
+log = { version = "0.4.35", features = ["std"] }
 emu_config = { path = "../emu_config" }
 toml = "1.2.3"
-serde = { version = "1.0.229", features = ["derive"] }
+serde = { version = "1.0.230", features = ["derive"] }

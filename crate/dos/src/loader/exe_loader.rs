@@ -1,4 +1,4 @@
-// Ver: 5 File: crate/dos/src/loader/exe_loader.rs
+// Ver: 6 File: crate/dos/src/loader/exe_loader.rs
 use crate::consts::{DOS_MEMORY_SIZE, MAX_MCB_SEGMENT, MCB_SIGNATURE_LAST, MCB_SIGNATURE_NON_LAST};
 use crate::ivt::init_ivt;
 use crate::loader::exe_header::MzHeader;
@@ -7,6 +7,7 @@ use crate::system::DosSystem;
 use bus::{Machine, Motherboard};
 
 use emu_config::{EnvironmentConfig, MachineConfig};
+use x86::cpu::X86Cpu;
 use x86::instructions::stack;
 
 pub struct ExeLoader {
@@ -69,7 +70,7 @@ impl ExeLoader {
 
     pub fn exec(
         &mut self,
-        no_log: bool,
+        cpu: X86Cpu,
         config: &MachineConfig,
         env: &EnvironmentConfig,
         args: Vec<String>,
@@ -133,8 +134,6 @@ impl ExeLoader {
             code_data.len(),
         );
         self.apply_relocations(&mut machine, LOAD_SEGMENT);
-
-        let cpu = crate::loader::make_cpu(no_log)?;
         let mut sys = DosSystem::new(machine, cpu, config.clone(), env.clone());
         sys.first_mcb_segment = PSP_SEGMENT - 1;
         sys.dta_segment = PSP_SEGMENT;

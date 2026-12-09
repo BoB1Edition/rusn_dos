@@ -1,4 +1,4 @@
-// Ver: 1 File: crate/dos/src/bat/runner/mod.rs
+// Ver: 2 File: crate/dos/src/bat/runner/mod.rs
 
 mod commands;
 mod exec;
@@ -8,6 +8,7 @@ mod types;
 mod util;
 
 pub use types::{BatConfig, PumpFn, ShellState};
+pub type CpuFactory = Box<dyn Fn() -> Result<x86::cpu::X86Cpu, Box<dyn std::error::Error>>>;
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -28,6 +29,7 @@ pub fn run_bat(
     init_drive: char,
     init_dir: String,
     cfg: BatConfig,
+    cpu_factory: CpuFactory,
     display: &mut Option<&mut dyn Display>,
     pump: &mut PumpFn,
 ) -> Result<u8, Box<dyn std::error::Error>> {
@@ -52,6 +54,7 @@ pub fn run_bat(
         drivers,
         machine_cfg,
         cfg,
+        cpu_factory,
         params: Vec::new(),
         depth: 0,
         pending_cls: false,
@@ -65,6 +68,7 @@ struct Runner {
     drivers: Vec<DiskDriver>,
     machine_cfg: MachineConfig,
     cfg: BatConfig,
+    cpu_factory: CpuFactory,
     params: Vec<String>,
     depth: u16,
     pending_cls: bool,

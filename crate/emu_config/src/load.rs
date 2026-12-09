@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 use serde::de::DeserializeOwned;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Format {
     Toml,
     Json,
@@ -28,6 +28,7 @@ pub enum ConfigError {
     Io { path: PathBuf, source: io::Error },
     Toml { path: Option<PathBuf>, source: toml::de::Error },
     Json { path: Option<PathBuf>, source: serde_json::Error },
+    Validation(String),
 }
 
 impl ConfigError {
@@ -59,6 +60,7 @@ impl fmt::Display for ConfigError {
             Self::Io { path, source } => write!(f, "конфиг '{}': {}", path.display(), source),
             Self::Toml { path, source } => write!(f, "конфиг {} (TOML): {}", place(path), source),
             Self::Json { path, source } => write!(f, "конфиг {} (JSON): {}", place(path), source),
+            Self::Validation(msg) => write!(f, "конфиг: {}", msg),
         }
     }
 }
@@ -69,6 +71,7 @@ impl std::error::Error for ConfigError {
             Self::Io { source, .. } => Some(source),
             Self::Toml { source, .. } => Some(source),
             Self::Json { source, .. } => Some(source),
+            Self::Validation(_) => None,
         }
     }
 }

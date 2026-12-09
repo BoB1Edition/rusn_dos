@@ -8,3 +8,4 @@ pub mod executor;
 pub mod tracer;
 pub mod fpu;
 pub mod stop;
+pub mod model;

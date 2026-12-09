@@ -1,4 +1,4 @@
-// Ver: 4 File: ./crate/x86/src/cpu.rs
+// Ver: 5 File: ./crate/x86/src/cpu.rs
 use crate::fpu::FpuState;
 use crate::tracer::{FileTracer, Tracer};
 use crate::{registers::Registers, tracer::NullTracer};
@@ -34,6 +34,8 @@ pub struct X86Cpu {
     pub idtr_limit: u16,
     pub idtr_base: u32,
     pub cr0: u32,
+    model: crate::model::CpuModel,
+    stop_format: emu_diag::StopFormat,
     pub fpu: FpuState,
     pub tracer: Box<dyn Tracer>,
     pub stop: Option<StopReport>,
@@ -64,6 +66,8 @@ impl X86Cpu {
             idtr_limit: 0xFFFF,
             idtr_base: 0,
             cr0: 0,
+            model: crate::model::CpuModel::default(),
+            stop_format: emu_diag::StopFormat::default(),
             fpu: FpuState::new(),
             tracer: Box::new(NullTracer),
             stop: None,
@@ -206,8 +210,25 @@ impl Cpu for X86Cpu {
     }
 }
 
-// Хелперы для чтения/записи регистров по индексу (нужны для ModRm)
 impl X86Cpu {
+
+    #[inline]
+    pub fn set_stop_format(&mut self, fmt: emu_diag::StopFormat) {
+        self.stop_format = fmt;
+    }
+    #[inline]
+    pub fn stop_format(&self) -> emu_diag::StopFormat {
+        self.stop_format
+    }
+
+    #[inline]
+    pub fn set_model(&mut self, model: crate::model::CpuModel) {
+        self.model = model;
+    }
+    #[inline]
+    pub fn model(&self) -> crate::model::CpuModel {
+        self.model
+    }
 
     #[inline]
     pub fn arm_interrupt_shadow(&mut self) {

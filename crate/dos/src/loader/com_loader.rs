@@ -1,6 +1,7 @@
-// Ver: 3 File: crate/dos/src/loader/com_loader.rs
+// Ver: 4 File: crate/dos/src/loader/com_loader.rs
 use bus::{Machine, Motherboard};
 use emu_config::{EnvironmentConfig, MachineConfig};
+use x86::cpu::X86Cpu;
 
 use crate::consts::{DOS_MEMORY_SIZE, MAX_MCB_SEGMENT, MCB_SIGNATURE_LAST, MCB_SIGNATURE_NON_LAST};
 use crate::ivt::init_ivt;
@@ -20,7 +21,7 @@ impl ComLoader {
 
     pub fn exec(
         self,
-        no_log: bool,
+        cpu: X86Cpu,
         config: &MachineConfig,
         env: &EnvironmentConfig,
         args: Vec<String>,
@@ -57,7 +58,6 @@ impl ComLoader {
             owner: PSP_SEGMENT,
             size: com_paragraphs,
         };
-        let cpu = crate::loader::make_cpu(no_log)?;
         let mut sys = DosSystem::new(machine, cpu, config.clone(), env.clone());
         sys.first_mcb_segment = PSP_SEGMENT - 1;
         sys.dta_segment = PSP_SEGMENT;

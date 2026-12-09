@@ -1,4 +1,4 @@
-// Ver: 1 File: crate/dos/src/bat/runner/exec.rs
+// Ver: 3 File: crate/dos/src/bat/runner/exec.rs
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -207,14 +207,16 @@ impl super::Runner {
         let env_cfg = emu_config::EnvironmentConfig {
             variables: self.state.env.clone(),
         };
+        let cpu = (self.cpu_factory)().map_err(|e| e.to_string())?;
         let mut ds = loader::load_executable(
             path.to_path_buf(),
-            self.cfg.no_log,
+            cpu,
             &self.machine_cfg,
             &env_cfg,
             args,
         )
         .map_err(|e| e.to_string())?;
+
         for d in &self.drivers {
             let _ = ds.filesystem.add_driver(d.clone());
         }

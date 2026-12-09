@@ -1,4 +1,4 @@
-// Ver: 3 File: crate/dos/src/loader/mod.rs
+// Ver: 4 File: crate/dos/src/loader/mod.rs
 pub mod com_loader;
 pub mod exe_header;
 pub mod exe_loader;
@@ -26,7 +26,7 @@ pub fn detect_executable_type(path: &PathBuf) -> ExecutableType {
     }
 }
 
-pub(crate) fn make_cpu(no_log: bool) -> Result<X86Cpu, Box<dyn std::error::Error>> {
+pub fn make_cpu(no_log: bool) -> Result<X86Cpu, Box<dyn std::error::Error>> {
     if no_log {
         Ok(X86Cpu::new())
     } else {
@@ -36,7 +36,7 @@ pub(crate) fn make_cpu(no_log: bool) -> Result<X86Cpu, Box<dyn std::error::Error
 
 pub fn load_executable(
     path: PathBuf,
-    no_log: bool,
+    cpu: X86Cpu,
     config: &MachineConfig,
     env: &EnvironmentConfig,
     args: Vec<String>,
@@ -44,18 +44,15 @@ pub fn load_executable(
     let mut sys = match detect_executable_type(&path) {
         ExecutableType::Com => {
             let loader = com_loader::ComLoader::from_file(&path)?;
-            loader.exec(no_log, config, env, args)?
+            loader.exec(cpu, config, env, args)?
         }
         ExecutableType::Exe => {
             let mut loader = exe_loader::ExeLoader::from_file(&path)?;
-            loader.exec(no_log, config, env, args)?
+            loader.exec(cpu, config, env, args)?
         }
     };
-
     sys.init_sysvars();
-
     sys.process_manager.current_psp = sys.cpu.registers.ds();
-
     Ok(sys)
 }
 

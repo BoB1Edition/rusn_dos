@@ -1,32 +1,90 @@
+config_version = 2
 title = "Biing!"
 
-[resolution]
-width = 1024
-height = 768
+[cpu]
+model = "i486dx2"
+fpu = true
 
 [machine]
+memory_kb = 15360
 a20_enable = false
 ems = false
+xms = false
+umb = false
 dpmi = false
 #disable_change_flags = ["a20_enable", "ems"]
 
+# Размер ИГРОВОГО окна (Q162=A). Оболочка лаунчера — в [gui].
 [video]
 type = "vga"
-# Какие типы видеоадаптеров доступны для обнаружения программами. 
-# Если массив пуст, содержит "*" или "all" — доступны все реализованные в эмуляторе типы.
-available_types = ["vga", "svga"] 
+available_types = ["vga", "svga"]
+width = 1024
+height = 768
+vbe = true
+scale = 3
+fullscreen = false
+keep_aspect = true
+
+[sound]
+type = "pc_speaker"
+available_types = ["pc_speaker", "sb16"]
+
+[filesystem]
+open_search = "none"
+append_path = []
+time_source = "host"
+tz_offset_minutes = 0
+attr_store = "auto"
+
+[shell]
+exe_search = ["cwd", "path"]
+
+[time]
+deterministic = true
+fps = 60
+
+[providers]
+shell = "auto"
+xms = "auto"
+ems = "auto"
+dpmi = "auto"
+mouse = "auto"
+
+[interrupts]
+locked_vectors = []
+pic_master_base = 8
+pic_slave_base = 112
+
+[ports]
+absent = [0x201, 0x3F8, 0x2F8, 0x3E8, 0x2E8, 0x378, 0x278]
+planned = [0x00, 0x81, 0x70, 0x220]
+
+[run]
+program = ""
+startdir = "./"
+workdir = ""
+args = []
+max_call_depth = 20
+
+[toolchain]
+tasm_dir = "./app/TASM/BIN"
+dosbox_x = "/Applications/dosbox-x.app/Contents/MacOS/dosbox-x"
+
+[log]
+level = "info"
+trace_opcodes = true
+trace_dir = "./logs"
+log_format = "default"
+stop_report = "json"
+
+[gui]
+show_stop_panel = true
 
 [environment]
 PATH = "C:\\;C:\\TASM\\BIN"
 COMSPEC = "C:\\COMMAND.COM"
 PROMPT = "$P$G"
 
-[sound]
-type = "pc_speaker"
-# Доступные звуковые устройства. PC Speaker доступен всегда, если явно не отключен.
-available_types = ["pc_speaker", "sb16"]
-
-# --- Диски ---
 [[drivers]]
 letter = "C"
 path = "./app"

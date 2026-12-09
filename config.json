@@ -25,9 +25,7 @@
     "tz_offset_minutes": 0
   },
   "gui": {
-    "height": 768,
-    "show_stop_panel": true,
-    "width": 1024
+    "show_stop_panel": true
   },
   "interrupts": {
     "locked_vectors": [],
@@ -87,7 +85,6 @@
   "shell": {
     "exe_search": [
       "cwd",
-      "program_dir",
       "path"
     ]
   },

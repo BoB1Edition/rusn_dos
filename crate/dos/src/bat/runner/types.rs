@@ -1,6 +1,7 @@
-// Ver: 1 File: crate/dos/src/bat/runner/types.rs
+// Ver: 2 File: crate/dos/src/bat/runner/types.rs
 
 use std::collections::HashMap;
+use emu_config::FilesystemConfig;
 
 use bus::peripherals::keyboard::Keyboard;
 
@@ -10,6 +11,7 @@ pub struct BatConfig {
     pub max_depth: u16,
     pub no_stdin_keys: bool,
     pub no_log: bool,
+    pub fs: FilesystemConfig,
 }
 
 /// Состояние «оболочки» между запусками программ.
