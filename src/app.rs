@@ -1,4 +1,4 @@
-// Ver: 18 File: ./src/app.rs
+// Ver: 19 File: ./src/app.rs
 use bus::Display;
 use bus::peripherals::keyboard::Keyboard;
 use dos::bat::BatConfig;
@@ -101,11 +101,13 @@ impl App {
         StopFormat::parse(&self.log.stop_report)
             .ok_or_else(|| format!("unknown stop_report: '{}'", self.log.stop_report).into())
     }
-    fn validate(&self) -> Result<(), emu_config::ConfigError> {
+    pub fn validate(&self) -> Result<(), emu_config::ConfigError> {
         self.filesystem.validate()?;
         self.shell.validate()?;
         self.video.validate()?;
         self.time.validate()?;
+        self.log.validate()?;
+        self.run.validate()?;
         self.cpu_model()
             .map_err(|e| emu_config::ConfigError::Validation(e.to_string()))?;
         self.trace_format()
@@ -195,8 +197,8 @@ impl App {
         let p = split(dos_path);
         let letter = p.drive?; // только пути с явным диском
         let cfg = self
-            .drivers
-            .iter()
+            .honored_drivers()
+            .into_iter()
             .find(|d| d.letter.chars().next().map(|c| c.to_ascii_uppercase()) == Some(letter))?;
         let root = PathBuf::from(&cfg.path);
         walk(&root, &[], &p.comps, LastComponent::MustExist).ok()
@@ -224,8 +226,6 @@ impl App {
         workdir: &Path,
     ) -> Option<PathBuf> {
         let prog_str = program.to_string_lossy().to_string();
-
-        // 0) программа задана DOS-путём: c:\TASM\BIN\grep.com
         if prog_str.contains('\\') || prog_str.len() >= 2 && prog_str.chars().nth(1) == Some(':') {
             if let Some(p) = self.dos_path_to_host(&prog_str) {
                 if p.is_file() {
@@ -234,14 +234,11 @@ impl App {
             }
         }
 
-        // 1) обычный host-путь (например, ./app/TASM/BIN/grep.com)
         if program.exists() && program.is_file() {
             return Some(program.to_path_buf());
         }
 
         let name = program.file_name()?.to_string_lossy().to_string();
-
-        // 2) startdir (host- или DOS-путь) + имя программы
         if let Some(sh) = self
             .dos_path_to_host(&startdir.to_string_lossy())
             .or_else(|| {
@@ -288,7 +285,7 @@ impl App {
             dos::filesystem::path::parse_search_path(self.environment.get("PATH").unwrap_or(""))
         {
             let cfg =
-                match self.drivers.iter().find(|d| {
+                match self.honored_drivers().into_iter().find(|d| {
                     d.letter.chars().next().map(|c| c.to_ascii_uppercase()) == Some(letter)
                 }) {
                     Some(x) => x,
@@ -353,7 +350,7 @@ impl App {
             (d, path, true)
         } else {
             let drive = self
-                .drivers
+                .honored_drivers()
                 .first()
                 .and_then(|d| d.letter.chars().next())
                 .unwrap_or('C');
@@ -615,8 +612,28 @@ impl App {
     }
 
     fn apply_workdir(&self, fs: &mut dos::filesystem::FileSystem, workdir: &Path) {
+        let raw = workdir.to_string_lossy().replace('/', "\\");
+        let b = raw.as_bytes();
+        let drive_rel = b.len() >= 2
+            && b[1] == b':'
+            && b[0].is_ascii_alphabetic()
+            && !raw[2..].starts_with('\\');
         let (drive, dir, explicit) = self.parse_workdir(workdir);
         if explicit || (!dir.is_empty() && dir != ".") {
+            let dir = if drive_rel {
+                let base = fs.get_current_directory(drive).unwrap_or("");
+                let bv: Vec<&str> = base
+                    .split(['\\', '/'])
+                    .filter(|c| !c.is_empty() && *c != ".")
+                    .collect();
+                let av: Vec<&str> = dir
+                    .split(['\\', '/'])
+                    .filter(|c| !c.is_empty() && *c != ".")
+                    .collect();
+                dos::filesystem::path::normalize_dos(&bv, &av).join("\\")
+            } else {
+                dir
+            };
             match fs.set_current_directory(drive, &dir) {
                 Ok(()) => fs.set_current_drive(drive),
                 Err(e) => log::warn!("workdir {}:\\{}: {}", drive, dir, e),
@@ -695,6 +712,55 @@ impl App {
         fs.set_program_location(plan.drive, &plan.dir);
         log::info!("Program launched from {}:\\{}\\", plan.drive, plan.dir);
         Ok(())
+    }
+
+    pub fn upsert_mount(&mut self, spec: &str) -> Result<(), String> {
+        let (lhs, ro) = match spec.rsplit_once(',') {
+            Some((l, "ro")) => (l, true),
+            Some((l, "rw")) => (l, false),
+            _ => (spec, false),
+        };
+        let (letter, path) = lhs
+            .split_once('=')
+            .ok_or_else(|| format!("--mount: ожидается X=PATH[,ro|rw], получено '{spec}'"))?;
+        let mut ch = letter.chars();
+        let l = ch
+            .next()
+            .filter(|c| c.is_ascii_alphabetic())
+            .ok_or_else(|| format!("--mount: неверная буква в '{spec}'"))?;
+        if ch.next().is_some() || path.is_empty() {
+            return Err(format!("--mount: неверная спецификация '{spec}'"));
+        }
+        let l = l.to_ascii_uppercase();
+        let drv = DriverConfig {
+            letter: l.to_string(),
+            path: path.to_string(),
+            read_only: ro,
+            mount_system: l == AUTO_DRIVE_LETTER,
+        };
+        if let Some(ex) = self
+            .drivers
+            .iter_mut()
+            .find(|d| d.letter.chars().next().map(|c| c.to_ascii_uppercase()) == Some(l))
+        {
+            *ex = drv;
+        } else {
+            self.drivers.push(drv);
+        }
+        Ok(())
+    }
+
+    pub fn run_window(&self) -> Result<u8, Box<dyn Error>> {
+        let mut window = EmuWindow::new(
+            &self.title,
+            self.video.width as usize,
+            self.video.height as usize,
+        )?;
+        window.set_target_fps(self.time.fps.into());
+        while window.is_open() {
+            window.pump_events();
+        }
+        Ok(0)
     }
 }
 
@@ -1104,5 +1170,27 @@ show_stop_panel = false
         let bad = p.join("sub");
         assert!(trace_file(&bad.to_string_lossy(), "x").is_none());
         let _ = std::fs::remove_file(&p);
+    }
+
+    #[test]
+    fn upsert_mount_overrides_and_ro() {
+        let mut app = App::default();
+        app.drivers = vec![drv("C", Path::new("./app"), false, false)];
+        app.upsert_mount("C=./other,ro").unwrap();
+        assert_eq!(app.drivers.len(), 1);
+        assert_eq!(app.drivers[0].path, "./other");
+        assert!(app.drivers[0].read_only);
+        app.upsert_mount("R=./test").unwrap();
+        let r = app.drivers.iter().find(|d| d.letter == "R").unwrap();
+        assert!(r.mount_system, "явный CLI-mount R: = разрешение");
+        assert!(!r.read_only);
+    }
+
+    #[test]
+    fn upsert_mount_rejects_bad_spec() {
+        let mut app = App::default();
+        assert!(app.upsert_mount("C").is_err());
+        assert!(app.upsert_mount("1=./x").is_err());
+        assert!(app.upsert_mount("C=").is_err());
     }
 }

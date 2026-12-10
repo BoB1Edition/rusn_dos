@@ -1,4 +1,4 @@
-// Ver: 5 File: ./crate/x86/src/cpu.rs
+// Ver: 6 File: ./crate/x86/src/cpu.rs
 use crate::fpu::FpuState;
 use crate::tracer::{FileTracer, Tracer};
 use crate::{registers::Registers, tracer::NullTracer};
@@ -28,6 +28,7 @@ pub struct X86Cpu {
     pub halted: bool,
     pub inhibit_interrupts: bool,
     intr_shadow_arm: bool,
+    rep_restart: bool,
     pub pending_interrupt: Option<u8>,
     pub gdtr_limit: u16,
     pub gdtr_base: u32,
@@ -42,7 +43,6 @@ pub struct X86Cpu {
     pub(crate) instruction_bytes: Vec<u8>,
     pub(crate) instruction_start_ip: u32,
     pub(crate) instruction_start_cs: u16,
-    
 }
 
 impl Default for X86Cpu {
@@ -60,6 +60,7 @@ impl X86Cpu {
             halted: false,
             inhibit_interrupts: false,
             intr_shadow_arm: false,
+            rep_restart: false,
             pending_interrupt: None,
             gdtr_limit: 0xFFFF,
             gdtr_base: 0,
@@ -88,19 +89,23 @@ impl X86Cpu {
         ((self.registers.cs() as u32) << 4) + (self.registers.eip() & 0xFFFF)
     }
 
+    #[inline(always)]
     pub fn begin_trace(&mut self, start_ip: u32) {
         self.instruction_bytes.clear();
         self.instruction_start_ip = start_ip;
     }
 
+    #[inline(always)]
     pub fn push_trace_byte(&mut self, b: u8) {
         self.instruction_bytes.push(b);
     }
 
+    #[inline(always)]
     pub fn trace_bytes(&self) -> &[u8] {
         &self.instruction_bytes
     }
 
+    #[inline(always)]
     pub fn trace_start_ip(&self) -> u32 {
         self.instruction_start_ip
     }
@@ -175,7 +180,9 @@ impl Cpu for X86Cpu {
                 0x3E => self.prefixes.segment_override = Some(self.registers.ds()),
                 0x64 => self.prefixes.segment_override = Some(self.registers.fs()),
                 0x65 => self.prefixes.segment_override = Some(self.registers.gs()),
-                0xF0 => { self.prefixes.has_lock = true; }
+                0xF0 => {
+                    self.prefixes.has_lock = true;
+                }
                 0xF2 => {
                     self.prefixes.has_rep = true;
                     self.prefixes.rep_type = Some(0xF2);
@@ -196,6 +203,12 @@ impl Cpu for X86Cpu {
                 }
             }
         }
+        if self.rep_restart {
+            self.rep_restart = false;
+            if !self.halted {
+                self.registers.set_eip(self.instruction_start_ip);
+            }
+        }
         self.inhibit_interrupts = self.intr_shadow_arm;
         self.intr_shadow_arm = false;
     }
@@ -211,7 +224,6 @@ impl Cpu for X86Cpu {
 }
 
 impl X86Cpu {
-
     #[inline]
     pub fn set_stop_format(&mut self, fmt: emu_diag::StopFormat) {
         self.stop_format = fmt;
@@ -228,6 +240,11 @@ impl X86Cpu {
     #[inline]
     pub fn model(&self) -> crate::model::CpuModel {
         self.model
+    }
+
+    #[inline]
+    pub(crate) fn restart_after_iteration(&mut self) {
+        self.rep_restart = true;
     }
 
     #[inline]
@@ -249,21 +266,29 @@ impl X86Cpu {
     #[inline]
     pub fn read_reg8(&self, reg: u8) -> u8 {
         match reg {
-            0 => self.registers.al(), 1 => self.registers.cl(),
-            2 => self.registers.dl(), 3 => self.registers.bl(),
-            4 => self.registers.ah(), 5 => self.registers.ch(),
-            6 => self.registers.dh(), 7 => self.registers.bh(),
+            0 => self.registers.al(),
+            1 => self.registers.cl(),
+            2 => self.registers.dl(),
+            3 => self.registers.bl(),
+            4 => self.registers.ah(),
+            5 => self.registers.ch(),
+            6 => self.registers.dh(),
+            7 => self.registers.bh(),
             _ => unreachable!(),
         }
     }
-    
+
     #[inline]
     pub fn read_reg16(&self, reg: u8) -> u16 {
         match reg {
-            0 => self.registers.ax(), 1 => self.registers.cx(),
-            2 => self.registers.dx(), 3 => self.registers.bx(),
-            4 => self.registers.sp(), 5 => self.registers.bp(),
-            6 => self.registers.si(), 7 => self.registers.di(),
+            0 => self.registers.ax(),
+            1 => self.registers.cx(),
+            2 => self.registers.dx(),
+            3 => self.registers.bx(),
+            4 => self.registers.sp(),
+            5 => self.registers.bp(),
+            6 => self.registers.si(),
+            7 => self.registers.di(),
             _ => unreachable!(),
         }
     }
@@ -286,10 +311,14 @@ impl X86Cpu {
     #[inline]
     pub fn write_reg8(&mut self, reg: u8, val: u8) {
         match reg {
-            0 => self.registers.set_al(val), 1 => self.registers.set_cl(val),
-            2 => self.registers.set_dl(val), 3 => self.registers.set_bl(val),
-            4 => self.registers.set_ah(val), 5 => self.registers.set_ch(val),
-            6 => self.registers.set_dh(val), 7 => self.registers.set_bh(val),
+            0 => self.registers.set_al(val),
+            1 => self.registers.set_cl(val),
+            2 => self.registers.set_dl(val),
+            3 => self.registers.set_bl(val),
+            4 => self.registers.set_ah(val),
+            5 => self.registers.set_ch(val),
+            6 => self.registers.set_dh(val),
+            7 => self.registers.set_bh(val),
             _ => unreachable!(),
         }
     }
@@ -297,20 +326,28 @@ impl X86Cpu {
     #[inline]
     pub fn write_reg16(&mut self, reg: u8, val: u16) {
         match reg {
-            0 => self.registers.set_ax(val), 1 => self.registers.set_cx(val),
-            2 => self.registers.set_dx(val), 3 => self.registers.set_bx(val),
-            4 => self.registers.set_sp(val), 5 => self.registers.set_bp(val),
-            6 => self.registers.set_si(val), 7 => self.registers.set_di(val),
+            0 => self.registers.set_ax(val),
+            1 => self.registers.set_cx(val),
+            2 => self.registers.set_dx(val),
+            3 => self.registers.set_bx(val),
+            4 => self.registers.set_sp(val),
+            5 => self.registers.set_bp(val),
+            6 => self.registers.set_si(val),
+            7 => self.registers.set_di(val),
             _ => unreachable!(),
         }
     }
     #[inline]
     pub fn write_reg32(&mut self, reg: u8, val: u32) {
         match reg {
-            0 => self.registers.set_eax(val), 1 => self.registers.set_ecx(val),
-            2 => self.registers.set_edx(val), 3 => self.registers.set_ebx(val),
-            4 => self.registers.set_esp(val), 5 => self.registers.set_ebp(val),
-            6 => self.registers.set_esi(val), 7 => self.registers.set_edi(val),
+            0 => self.registers.set_eax(val),
+            1 => self.registers.set_ecx(val),
+            2 => self.registers.set_edx(val),
+            3 => self.registers.set_ebx(val),
+            4 => self.registers.set_esp(val),
+            5 => self.registers.set_ebp(val),
+            6 => self.registers.set_esi(val),
+            7 => self.registers.set_edi(val),
             _ => unreachable!(),
         }
     }

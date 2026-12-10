@@ -49,6 +49,7 @@ pub trait Machine {
     // === Состояние системы ===
     fn is_halted(&self) -> bool;
     fn halt(&mut self);
+    
 
     fn in_port16(&mut self, port: u16) -> u16 {
         let lo = self.in_port(port) as u16;

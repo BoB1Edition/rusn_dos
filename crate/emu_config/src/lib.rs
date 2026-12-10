@@ -1,4 +1,4 @@
-// Ver: 9 File: crate/emu_config/src/lib.rs
+// Ver: 10 File: crate/emu_config/src/lib.rs
 //! Схема конфига. Дефолты живут ТОЛЬКО в `impl Default` (T0.7.7).
 //! Формат целевой (config_version = 2), обратная совместимость снята (Q163).
 
@@ -27,6 +27,15 @@ fn at_least(section: &str, field: &str, value: u32, min: u32) -> Result<(), Conf
     }
     Err(ConfigError::Validation(format!(
         "[{section}] {field} = {value} недопустимо; минимум {min}"
+    )))
+}
+
+fn at_most(section: &str, field: &str, value: u32, max: u32) -> Result<(), ConfigError> {
+    if value <= max {
+        return Ok(());
+    }
+    Err(ConfigError::Validation(format!(
+        "[{section}] {field} = {value} недопустимо; максимум {max}"
     )))
 }
 
@@ -381,6 +390,14 @@ impl Default for RunConfig {
     }
 }
 
+impl RunConfig {
+    pub fn validate(&self) -> Result<(), ConfigError> {
+        at_least("run", "max_call_depth", self.max_call_depth as u32, 1)?;
+        at_most("run", "max_call_depth", self.max_call_depth as u32, 255)?;
+        Ok(())
+    }
+}
+
 // ============================================================
 // Инструменты (probe-харнесс, T0.5.9)
 // ============================================================
@@ -425,6 +442,13 @@ impl Default for LogConfig {
     }
 }
 
+impl LogConfig {
+    pub const LEVEL: [&'static str; 6] = ["off", "error", "warn", "info", "debug", "trace"];
+    pub fn validate(&self) -> Result<(), ConfigError> {
+        one_of("log", "level", &self.level, &Self::LEVEL)?;
+        Ok(())
+    }
+}
 // ============================================================
 // GUI — оболочка лаунчера, БЕЗ размера окна (Q162=A)
 // ============================================================
@@ -707,5 +731,23 @@ mod tests {
     fn numeric_guards_accept_defaults() {
         assert!(VideoConfig::default().validate().is_ok());
         assert!(TimeConfig::default().validate().is_ok());
+    }
+
+    #[test]
+    fn run_depth_guard() {
+        let ok: RunConfig = toml::from_str("max_call_depth = 20").unwrap();
+        assert!(ok.validate().is_ok());
+        let bad: RunConfig = toml::from_str("max_call_depth = 0").unwrap();
+        assert!(bad.validate().is_err());
+        let bad: RunConfig = toml::from_str("max_call_depth = 256").unwrap();
+        assert!(bad.validate().is_err());
+    }
+
+    #[test]
+    fn log_level_dictionary() {
+        let ok: LogConfig = toml::from_str("level = \"debug\"").unwrap();
+        assert!(ok.validate().is_ok());
+        let bad: LogConfig = toml::from_str("level = \"verbose\"").unwrap();
+        assert!(bad.validate().is_err());
     }
 }

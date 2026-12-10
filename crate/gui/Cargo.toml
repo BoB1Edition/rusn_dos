@@ -7,4 +7,4 @@ edition = "2024"
 
 [dependencies]
 bus = { version = "0.1.0", path = "../bus" }
-minifb = "0.29.0"
+minifb = "0.29.1"
