@@ -1,4 +1,4 @@
-// Ver: 2 File: ./crate/emu_diag/src/lib.rs
+// Ver: 3 File: ./crate/emu_diag/src/lib.rs
 
 //! Диагностика эмулятора: единый отчёт об остановке и форматы трассы.
 //! Лист-крейт: не знает про CPU/шину/DOS, хранит только простые данные.
@@ -12,6 +12,8 @@ use std::str::FromStr;
 // ============================================================
 // Причина остановки (Q8=C: halt — сигнал о нашем пробеле)
 // ============================================================
+
+pub const EXIT_EMULATOR_STOP: u8 = 70;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

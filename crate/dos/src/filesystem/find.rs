@@ -1,4 +1,4 @@
-// Ver: 11 File: crate/dos/src/filesystem/find.rs
+// Ver: 12 File: crate/dos/src/filesystem/find.rs
 
 use std::fs;
 use std::time::SystemTime;
@@ -388,72 +388,12 @@ pub fn system_time_to_dos_datetime_tz(t: SystemTime, tz_offset_minutes: i32) -> 
         Ok(d) => d.as_secs() as i64,
         Err(e) => -(e.duration().as_secs() as i64),
     } + (tz_offset_minutes as i64) * 60;
-
-    // DOS хранит год как (год-1980) в 7 битах: диапазон 1980..=2107.
-    const DOS_EPOCH_SECS: i64 = 315_532_800; // 1980-01-01T00:00:00Z
-    if secs < DOS_EPOCH_SECS {
-        return (dos_date(1980, 1, 1), dos_time(0, 0, 0));
-    }
-
-    let mut days = secs / 86_400;
-    let sod = secs % 86_400;
-    let mut year: u64 = 1970;
-    loop {
-        let diy = if is_leap(year) { 366 } else { 365 };
-        if days < diy {
-            break;
-        }
-        days -= diy;
-        year += 1;
-        if year > 2107 {
-            return (dos_date(2107, 12, 31), dos_time(23, 59, 58));
-        }
-    }
-    let dim: [i64; 12] = [
-        31,
-        if is_leap(year) { 29 } else { 28 },
-        31,
-        30,
-        31,
-        30,
-        31,
-        31,
-        30,
-        31,
-        30,
-        31,
-    ];
-    let mut month: u64 = 1;
-    for &d in dim.iter() {
-        if days < d {
-            break;
-        }
-        days -= d;
-        month += 1;
-    }
-    (
-        dos_date(year, month, days + 1),
-        dos_time(sod / 3600, (sod % 3600) / 60, sod % 60),
-    )
+    crate::calendar::dos_datetime_from_unix(secs)
 }
 
 #[inline]
 pub fn host_attr_pub(name: &str, md: &fs::Metadata) -> u8 {
     host_attr(name, md)
-}
-
-#[inline]
-fn dos_date(y: u64, m: u64, d: i64) -> u16 {
-    (((y - 1980) as u16) << 9) | ((m as u16) << 5) | (d as u16)
-}
-
-#[inline]
-fn dos_time(h: i64, mi: i64, s: i64) -> u16 {
-    ((h as u16) << 11) | ((mi as u16) << 5) | ((s / 2) as u16)
-}
-
-fn is_leap(year: u64) -> bool {
-    year.is_multiple_of(4) && !year.is_multiple_of(100) || year.is_multiple_of(400)
 }
 
 #[cfg(test)]
@@ -496,5 +436,16 @@ mod tests {
         assert!(!attr_ok(0x02, 0x00)); // hidden — нет
         assert!(attr_ok(0x02, 0x02));
         assert!(!attr_ok(0x20, 0x08)); // поиск метки тома не возвращает файлы
+    }
+
+        /// Календарь общий: известная дата и сдвиг пояса.
+    #[test]
+    fn dos_datetime_uses_shared_calendar() {
+        let t = std::time::UNIX_EPOCH + std::time::Duration::from_secs(315_532_800 + 3661);
+        let (date, time) = system_time_to_dos_datetime_tz(t, 0);
+        assert_eq!(date, crate::calendar::dos_date(1980, 1, 1));
+        assert_eq!(time, crate::calendar::dos_time(1, 1, 1));
+        let (_, shifted) = system_time_to_dos_datetime_tz(t, 60);
+        assert_eq!((shifted >> 11) - (time >> 11), 1);
     }
 }

@@ -1,4 +1,4 @@
-// Ver: 2 File: crate/x86/src/instructions/system/regs.rs
+// Ver: 3 File: crate/x86/src/instructions/system/regs.rs
 
 use crate::cpu::X86Cpu;
 use bus::Machine;
@@ -123,12 +123,14 @@ pub fn movsx_bf(cpu: &mut X86Cpu, machine: &mut dyn Machine) {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::model;
+
+use super::*;
     use bus::{Cpu, Motherboard};
 
     fn setup(bytes: &[u8]) -> (X86Cpu, Motherboard) {
         let mut cpu = X86Cpu::new();
-        let mut mb = Motherboard::new(0x10000);
+        let mut mb = Motherboard::new(0x40000, model::CpuModel::default().cpu_hz_nz());
         cpu.registers.set_cs(0x0100);
         cpu.registers.set_ip(0);
         for (i, &b) in bytes.iter().enumerate() {

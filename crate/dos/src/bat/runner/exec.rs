@@ -1,4 +1,4 @@
-// Ver: 3 File: crate/dos/src/bat/runner/exec.rs
+// Ver: 5 File: crate/dos/src/bat/runner/exec.rs
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -208,15 +208,16 @@ impl super::Runner {
             variables: self.state.env.clone(),
         };
         let cpu = (self.cpu_factory)().map_err(|e| e.to_string())?;
-        let mut ds = loader::load_executable(
+       let mut ds = loader::load_executable(
             path.to_path_buf(),
             cpu,
             &self.machine_cfg,
+            &self.cfg.time,
             &env_cfg,
             args,
         )
         .map_err(|e| e.to_string())?;
-
+        ds.filesystem.apply_config(&self.cfg.fs);   // Б290: ДО add_driver
         for d in &self.drivers {
             let _ = ds.filesystem.add_driver(d.clone());
         }
@@ -242,6 +243,10 @@ impl super::Runner {
         let (code, disp) = child_loop(&mut ds, disp, pump, &self.cfg);
         *display = disp;
         let code = code?;
+        if ds.cpu.stop.is_some() {
+            // Q220=B: хост узнаёт о пробеле эмулятора; errorlevel гостя не меняем.
+            self.emulator_stopped = true;
+        }
         for d in &self.drivers {
             if let Some(dir) = ds.filesystem.get_current_directory(d.letter) {
                 self.state.cwd.insert(d.letter, dir.to_string());

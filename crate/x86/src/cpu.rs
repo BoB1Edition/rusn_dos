@@ -1,4 +1,4 @@
-// Ver: 6 File: ./crate/x86/src/cpu.rs
+// Ver: 10 File: ./crate/x86/src/cpu.rs
 use crate::fpu::FpuState;
 use crate::tracer::{FileTracer, Tracer};
 use crate::{registers::Registers, tracer::NullTracer};
@@ -29,6 +29,7 @@ pub struct X86Cpu {
     pub inhibit_interrupts: bool,
     intr_shadow_arm: bool,
     rep_restart: bool,
+    idle_hlt: bool,
     pub pending_interrupt: Option<u8>,
     pub gdtr_limit: u16,
     pub gdtr_base: u32,
@@ -61,6 +62,7 @@ impl X86Cpu {
             inhibit_interrupts: false,
             intr_shadow_arm: false,
             rep_restart: false,
+            idle_hlt: false,
             pending_interrupt: None,
             gdtr_limit: 0xFFFF,
             gdtr_base: 0,
@@ -147,6 +149,11 @@ impl X86Cpu {
 impl Cpu for X86Cpu {
     fn step(&mut self, machine: &mut dyn Machine) {
         if self.halted {
+            // T0.2.4: idle-HLT обязан продвигать время, иначе PIT не
+            // выстрелит и проснуться будет некому (Q184=A).
+            if self.idle_hlt {
+                machine.add_cycles(crate::timing::IDLE_CYCLES);
+            }
             return;
         }
         self.instruction_bytes.clear();
@@ -169,7 +176,6 @@ impl Cpu for X86Cpu {
                         self.instruction_start_ip,
                         &self.instruction_bytes,
                     );
-                    self.prefixes.clear();
                     break;
                 }
                 0x67 => self.prefixes.has_address_size = true,
@@ -198,17 +204,21 @@ impl Cpu for X86Cpu {
                         self.instruction_start_ip,
                         &self.instruction_bytes,
                     );
-                    self.prefixes.clear();
                     break;
                 }
             }
         }
+        let cycles = crate::timing::instruction_cycles(self);
+        machine.add_cycles(cycles);
+
         if self.rep_restart {
             self.rep_restart = false;
             if !self.halted {
                 self.registers.set_eip(self.instruction_start_ip);
             }
         }
+
+        self.prefixes.clear();
         self.inhibit_interrupts = self.intr_shadow_arm;
         self.intr_shadow_arm = false;
     }
@@ -218,12 +228,46 @@ impl Cpu for X86Cpu {
     }
 
     fn halt(&mut self) {
-        self.halted = true;
+        self.mark_stopped();
         self.tracer.flush().ok();
     }
 }
 
 impl X86Cpu {
+
+        /// HLT при IF=1: процессор не выбирает инструкции, но время идёт.
+    #[inline]
+    pub fn enter_idle(&mut self) {
+        self.halted = true;
+        self.idle_hlt = true;
+    }
+
+    /// Фатальный останов: пробел эмулятора или HLT при IF=0.
+    #[inline]
+    pub fn mark_stopped(&mut self) {
+        self.halted = true;
+        self.idle_hlt = false;
+    }
+
+    /// Снять останов/idle — признание IRQ или возврат из EXEC.
+    #[inline]
+    pub fn resume(&mut self) {
+        self.halted = false;
+        self.idle_hlt = false;
+    }
+
+    /// «Не выбирает инструкции» — включает idle. Для тестовой обвязки.
+    #[inline]
+    pub fn is_idle(&self) -> bool {
+        self.idle_hlt
+    }
+
+    /// Фатально: кадр/программа обязаны завершиться.
+    #[inline]
+    pub fn is_stopped(&self) -> bool {
+        self.halted && !self.idle_hlt
+    }
+
     #[inline]
     pub fn set_stop_format(&mut self, fmt: emu_diag::StopFormat) {
         self.stop_format = fmt;

@@ -1,4 +1,4 @@
-// Ver: 1 File: crate/bus/src/machine.rs
+// Ver: 2 File: crate/bus/src/machine.rs
 
 /// Трейт Machine (Системная шина / Материнская плата).
 /// CPU не должен знать о том, как устроена память или периферия.
@@ -49,7 +49,8 @@ pub trait Machine {
     // === Состояние системы ===
     fn is_halted(&self) -> bool;
     fn halt(&mut self);
-    
+    fn cycles(&self) -> u64;
+    fn add_cycles(&mut self, n: u64);
 
     fn in_port16(&mut self, port: u16) -> u16 {
         let lo = self.in_port(port) as u16;

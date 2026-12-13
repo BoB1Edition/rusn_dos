@@ -1,4 +1,4 @@
-// Ver: 1 File: crate/dos/src/interrupts/bios.rs
+// Ver: 3 File: crate/dos/src/interrupts/bios.rs
 use std::io::Write;
 
 use bus::Machine;
@@ -330,23 +330,26 @@ pub fn handle_int15(sys: &mut DosSystem) {
 pub fn handle_int1a(sys: &mut DosSystem) {
     match sys.cpu.registers.ah() {
         0x00 => {
-            let now = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap_or_default();
-            let ticks = (now.as_millis() * 18 / 1000) as u32; // ~18.2 Гц
+            // Q197=A: читаем BDA как есть — семантика перехвата INT 08h сохранена.
+            let ticks = sys.machine.read_mem_u32(0x046C);
+            let midnight = sys.machine.read_mem_u8(0x0470);
+            sys.machine.write_mem_u8(0x0470, 0); // флаг сбрасывается чтением
             sys.cpu.registers.set_cx((ticks >> 16) as u16);
             sys.cpu.registers.set_dx(ticks as u16);
-            sys.cpu.registers.set_al(0);
+            sys.cpu.registers.set_al(midnight);
             let mut f = sys.cpu.registers.flags();
             f &= !flags::CF;
             sys.cpu.registers.set_flags(f);
-            log::info!("INT 1Ah / AH=00h: Read system clock -> {:08X} ticks", ticks);
+            log::info!("INT 1Ah/00h: BDA ticks={:08X} midnight={}", ticks, midnight);
         }
         0x01 => {
+            let ticks = ((sys.cpu.registers.cx() as u32) << 16) | sys.cpu.registers.dx() as u32;
+            sys.machine.write_mem_u32(0x046C, ticks);
+            sys.machine.write_mem_u8(0x0470, 0);
             let mut f = sys.cpu.registers.flags();
             f &= !flags::CF;
             sys.cpu.registers.set_flags(f);
-            log::info!("INT 1Ah / AH=01h: Set system clock (ignored)");
+            log::info!("INT 1Ah/01h: set BDA ticks={:08X}", ticks);
         }
         _ => {
             log::warn!("Unsupported INT 1Ah / AH={:02X}", sys.cpu.registers.ah());

@@ -1,4 +1,4 @@
-// Ver: 10 File: crate/emu_config/src/lib.rs
+// Ver: 12 File: crate/emu_config/src/lib.rs
 //! Схема конфига. Дефолты живут ТОЛЬКО в `impl Default` (T0.7.7).
 //! Формат целевой (config_version = 2), обратная совместимость снята (Q163).
 
@@ -36,6 +36,15 @@ fn at_most(section: &str, field: &str, value: u32, max: u32) -> Result<(), Confi
     }
     Err(ConfigError::Validation(format!(
         "[{section}] {field} = {value} недопустимо; максимум {max}"
+    )))
+}
+
+fn in_range(section: &str, field: &str, value: i32, min: i32, max: i32) -> Result<(), ConfigError> {
+    if (min..=max).contains(&value) {
+        return Ok(());
+    }
+    Err(ConfigError::Validation(format!(
+        "[{section}] {field} = {value} недопустимо; ожидается {min}..={max}"
     )))
 }
 
@@ -239,6 +248,13 @@ impl FilesystemConfig {
             &self.time_source,
             &Self::TIME_SOURCE,
         )?;
+        in_range(
+            "filesystem",
+            "tz_offset_minutes",
+            self.tz_offset_minutes,
+            -1440,
+            1440,
+        )?;
         Ok(())
     }
 }
@@ -343,6 +359,32 @@ impl Default for InterruptsConfig {
             pic_master_base: 0x08,
             pic_slave_base: 0x70,
         }
+    }
+}
+
+impl InterruptsConfig {
+    /// Q210=A: на PC/AT базы всегда 08h/70h — от них зависит раскладка IVT.
+    /// Свободная настройка сломала бы DOS-совместимость, поэтому поле не
+    /// «настраивается», а ПРОВЕРЯЕТСЯ: иначе оно было бы мёртвым.
+    pub const MASTER_BASE: u8 = 0x08;
+    pub const SLAVE_BASE: u8 = 0x70;
+
+    pub fn validate(&self) -> Result<(), ConfigError> {
+        if self.pic_master_base != Self::MASTER_BASE {
+            return Err(ConfigError::Validation(format!(
+                "[interrupts] pic_master_base = {} не поддерживается; ожидается {}",
+                self.pic_master_base,
+                Self::MASTER_BASE
+            )));
+        }
+        if self.pic_slave_base != Self::SLAVE_BASE {
+            return Err(ConfigError::Validation(format!(
+                "[interrupts] pic_slave_base = {} не поддерживается; ожидается {}",
+                self.pic_slave_base,
+                Self::SLAVE_BASE
+            )));
+        }
+        Ok(())
     }
 }
 
@@ -748,6 +790,28 @@ mod tests {
         let ok: LogConfig = toml::from_str("level = \"debug\"").unwrap();
         assert!(ok.validate().is_ok());
         let bad: LogConfig = toml::from_str("level = \"verbose\"").unwrap();
+        assert!(bad.validate().is_err());
+    }
+    #[test]
+    fn tz_offset_guard() {
+        for v in ["0", "180", "-720", "1440", "-1440"] {
+            let c: FilesystemConfig = toml::from_str(&format!("tz_offset_minutes = {v}")).unwrap();
+            assert!(c.validate().is_ok(), "{v} должно быть допустимо");
+        }
+        let bad: FilesystemConfig = toml::from_str("tz_offset_minutes = 1441").unwrap();
+        let e = bad.validate().unwrap_err();
+        assert!(e.to_string().contains("tz_offset_minutes"), "{e}");
+        let bad: FilesystemConfig = toml::from_str("tz_offset_minutes = -99999").unwrap();
+        assert!(bad.validate().is_err());
+    }
+
+    #[test]
+    fn interrupts_bases_are_fixed() {
+        assert!(InterruptsConfig::default().validate().is_ok());
+        let bad: InterruptsConfig = toml::from_str("pic_master_base = 16").unwrap();
+        let e = bad.validate().unwrap_err();
+        assert!(e.to_string().contains("pic_master_base"), "{e}");
+        let bad: InterruptsConfig = toml::from_str("pic_slave_base = 8").unwrap();
         assert!(bad.validate().is_err());
     }
 }

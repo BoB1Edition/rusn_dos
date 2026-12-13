@@ -1,4 +1,4 @@
-// Ver: 3 File: crate/x86/tests/string_test.rs
+// Ver: 5 File: crate/x86/tests/string_test.rs
 use bus::{Cpu, Machine, Motherboard};
 use x86::cpu::X86Cpu;
 use x86::flags;
@@ -110,6 +110,7 @@ fn rep_cx_zero_does_nothing() {
     cpu.step(&mut board);
     assert_eq!(cpu.registers.si(), 0x10);
     assert_eq!(cpu.registers.di(), 0x20);
+    assert_eq!(cpu.registers.ip(), 0x102, "CX=0: IP за инструкцией, отката нет");
     assert!(!cpu.is_halted());
 }
 
@@ -229,4 +230,60 @@ fn rep_movsb_rereads_segment_prefix() {
     cpu.step(&mut board);
     assert_eq!(board.read_mem_u8(0x401), 0x88, "префикс сохранён на 2-й итерации");
     assert_eq!(cpu.registers.cx(), 0);
+}
+
+/// 0x67: счётчик REP — ПОЛНЫЙ ECX (SDM), а не CX.
+/// Верхнее слово значимо: CX==0 НЕ завершает REP.
+/// Только 2 шага — чтобы ESI не вышел за FFFF (лимиты real mode — Б268, ⏸).
+#[test]
+fn rep_movsb_uses_full_ecx_with_address_size_prefix() {
+    // 0x100: 67 F3 A4 | 0x103: F4
+    let (mut cpu, mut board) = boot(&[0x67, 0xF3, 0xA4, 0xF4]);
+    for i in 0..3u8 {
+        board.write_mem_u8(0x200 + i as u32, 0x20 + i);
+    }
+    cpu.registers.set_esi(0x200);
+    cpu.registers.set_edi(0x400);
+    cpu.registers.set_ecx(0x0001_0002);
+
+    cpu.step(&mut board);
+    assert_eq!(cpu.registers.ecx(), 0x0001_0001, "декремент полного ECX");
+    assert_eq!(cpu.registers.esi(), 0x201, "индекс — ESI, не SI");
+    assert_eq!(cpu.registers.edi(), 0x401, "индекс — EDI, не DI");
+    assert_eq!(board.read_mem_u8(0x400), 0x20);
+    assert_eq!(cpu.registers.ip(), 0x100, "IP откатан на префикс 67");
+
+    cpu.step(&mut board);
+    assert_eq!(cpu.registers.ecx(), 0x0001_0000);
+    assert_eq!(cpu.registers.cx(), 0, "младшее слово обнулилось...");
+    assert_eq!(board.read_mem_u8(0x401), 0x21);
+    assert_eq!(
+        cpu.registers.ip(), 0x100,
+        "...но REP продолжается: счётчик ECX != 0"
+    );
+    assert!(!cpu.is_halted(), "HLT на 0x103 ещё не достигнут");
+}
+
+/// 0x67 с ECX=2: обычное завершение по обнулению ECX.
+#[test]
+fn rep_movsb_address_size_completes_when_ecx_reaches_zero() {
+    let (mut cpu, mut board) = boot(&[0x67, 0xF3, 0xA4, 0xF4]);
+    board.write_mem_u8(0x200, 0xAA);
+    board.write_mem_u8(0x201, 0xBB);
+    cpu.registers.set_esi(0x200);
+    cpu.registers.set_edi(0x400);
+    cpu.registers.set_ecx(2);
+
+    cpu.step(&mut board);
+    assert_eq!(cpu.registers.ecx(), 1);
+    assert_eq!(cpu.registers.ip(), 0x100);
+
+    cpu.step(&mut board);
+    assert_eq!(cpu.registers.ecx(), 0);
+    assert_eq!(board.read_mem_u8(0x400), 0xAA);
+    assert_eq!(board.read_mem_u8(0x401), 0xBB);
+    assert_eq!(cpu.registers.esi(), 0x202);
+    assert_eq!(cpu.registers.edi(), 0x402);
+    assert_eq!(cpu.registers.ip(), 0x103, "3-байтная инструкция: IP за ней");
+    assert!(!cpu.is_halted(), "HLT ещё не исполнялся");
 }

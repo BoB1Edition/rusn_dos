@@ -71,6 +71,10 @@ impl FileSystem {
         fs
     }
 
+    pub fn tz_offset_minutes(&self) -> i32 {
+        self.tz_offset_minutes
+    }
+
     pub fn add_driver(&mut self, driver: DiskDriver) -> Result<(), String> {
         if !driver.letter.is_ascii_alphabetic() {
             return Err(format!("Invalid drive letter: {}", driver.letter));

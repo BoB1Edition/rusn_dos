@@ -1,8 +1,8 @@
-// Ver: 3 File: crate/dos/tests/loader_test.rs
-use dos::{loader::{com_loader::ComLoader, exe_loader::ExeLoader}};
-use emu_config::{EnvironmentConfig, MachineConfig};
+// Ver: 4 File: crate/dos/tests/loader_test.rs
 use dos::consts::{MAX_MCB_SEGMENT, MCB_SIGNATURE_LAST};
+use dos::loader::{com_loader::ComLoader, exe_loader::ExeLoader};
 use dos::mcb::{self, MCB};
+use emu_config::{EnvironmentConfig, MachineConfig, TimeConfig};
 use x86::cpu::X86Cpu;
 
 fn tmp(tag: &str) -> std::path::PathBuf {
@@ -38,6 +38,7 @@ fn exe_loads_image_from_header() {
         .exec(
             X86Cpu::new(),
             &MachineConfig::default(),
+            &TimeConfig::default(),
             &EnvironmentConfig::default(),
             vec![],
         )
@@ -59,6 +60,7 @@ fn exe_truncated_image_is_rejected() {
         l.exec(
             X86Cpu::new(),
             &MachineConfig::default(),
+            &TimeConfig::default(),
             &EnvironmentConfig::default(),
             vec![]
         )
@@ -76,6 +78,7 @@ fn exe_too_big_for_conventional_memory_is_rejected() {
         l.exec(
             X86Cpu::new(),
             &MachineConfig::default(),
+            &TimeConfig::default(),
             &EnvironmentConfig::default(),
             vec![]
         )
@@ -93,6 +96,7 @@ fn com_over_64kb_is_rejected() {
         l.exec(
             X86Cpu::new(),
             &MachineConfig::default(),
+            &TimeConfig::default(),
             &EnvironmentConfig::default(),
             vec![]
         )
@@ -110,6 +114,7 @@ fn com_max_size_loads() {
         .exec(
             X86Cpu::new(),
             &MachineConfig::default(),
+            &TimeConfig::default(),
             &EnvironmentConfig::default(),
             vec![],
         )
@@ -129,6 +134,7 @@ fn exe_exact_fit_uses_last_mcb_and_no_free_block() {
         .exec(
             X86Cpu::new(),
             &MachineConfig::default(),
+            &TimeConfig::default(),
             &EnvironmentConfig::default(),
             vec![],
         )
@@ -152,7 +158,13 @@ fn exe_loader_uses_provided_cpu() {
     cpu.set_model(x86::model::CpuModel::I80386);
     let mut l = ExeLoader::from_file(&p).unwrap();
     let sys = l
-        .exec(cpu, &MachineConfig::default(), &EnvironmentConfig::default(), vec![])
+        .exec(
+            cpu,
+            &MachineConfig::default(),
+            &TimeConfig::default(),
+            &EnvironmentConfig::default(),
+            vec![],
+        )
         .unwrap();
     assert_eq!(sys.cpu.model(), x86::model::CpuModel::I80386);
     let _ = std::fs::remove_file(&p);
@@ -165,7 +177,13 @@ fn com_loader_uses_provided_cpu() {
     cpu.set_model(x86::model::CpuModel::I80286);
     let l = ComLoader::from_file(&p).unwrap();
     let sys = l
-        .exec(cpu, &MachineConfig::default(), &EnvironmentConfig::default(), vec![])
+        .exec(
+            cpu,
+            &MachineConfig::default(),
+            &TimeConfig::default(),
+            &EnvironmentConfig::default(),
+            vec![],
+        )
         .unwrap();
     assert_eq!(sys.cpu.model(), x86::model::CpuModel::I80286);
     let _ = std::fs::remove_file(&p);

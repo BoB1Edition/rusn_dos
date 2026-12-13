@@ -1,4 +1,4 @@
-// Ver: 19 File: ./src/app.rs
+// Ver: 24 File: ./src/app.rs
 use bus::Display;
 use bus::peripherals::keyboard::Keyboard;
 use dos::bat::BatConfig;
@@ -87,6 +87,16 @@ fn trace_file(dir: &str, name: &str) -> Option<PathBuf> {
     Some(dir.join(format!("logopcode_{name}.txt")))
 }
 
+fn host_exit_code(ds: &dos::DosSystem) -> u8 {
+    if ds.program_terminated {
+        ds.exit_code
+    } else if ds.cpu.stop.is_some() {
+        emu_diag::EXIT_EMULATOR_STOP
+    } else {
+        0
+    }
+}
+
 impl App {
     fn cpu_model(&self) -> Result<x86::model::CpuModel, Box<dyn Error>> {
         x86::model::CpuModel::parse(&self.cpu.model)
@@ -106,6 +116,14 @@ impl App {
         self.shell.validate()?;
         self.video.validate()?;
         self.time.validate()?;
+        if let Some(d) = &self.time.base_date {
+            if dos::calendar::parse_date(d).is_none() {
+                return Err(emu_config::ConfigError::Validation(format!(
+                    "[time] base_date = \"{d}\" недопустимо; ожидается YYYY-MM-DD в 1980..2107"
+                )));
+            }
+        }
+        self.interrupts.validate()?;
         self.log.validate()?;
         self.run.validate()?;
         self.cpu_model()
@@ -413,7 +431,7 @@ impl App {
                 }
                 Ok(c)
             };
-            let code = dos::bat::run_bat(
+            let out = dos::bat::run_bat(
                 program,
                 args,
                 plan.drivers.clone(),
@@ -426,20 +444,31 @@ impl App {
                     no_stdin_keys,
                     no_log,
                     fs: self.filesystem.clone(),
+                    time: self.time.clone(),
                 },
                 Box::new(cpu_factory),
                 &mut display,
                 &mut pump,
             )?;
-            log::info!("Batch exited with code: {}", code);
-            return Ok(code);
+            log::info!("Batch exited with code: {}", out.code);
+            return Ok(if out.emulator_stopped {
+                emu_diag::EXIT_EMULATOR_STOP
+            } else {
+                out.code
+            });
         }
 
         let mut cpu = loader::make_cpu(true)?;
         cpu.set_model(model);
         cpu.set_stop_format(stop_fmt);
-        let mut ds =
-            loader::load_executable(program.clone(), cpu, &self.machine, &self.environment, args)?;
+        let mut ds = loader::load_executable(
+            program.clone(),
+            cpu,
+            &self.machine,
+            &self.time,
+            &self.environment,
+            args,
+        )?;
         ds.process_manager.current_psp = ds.cpu.registers.ds();
         let main_name = program
             .file_name()
@@ -474,7 +503,7 @@ impl App {
             None
         };
         loop {
-            if ds.cpu.halted || ds.program_terminated {
+            if ds.cpu.is_stopped() || ds.program_terminated {
                 break;
             }
             if _raw.is_some() {
@@ -491,7 +520,7 @@ impl App {
         if ds.program_terminated {
             log::info!("Program exited with code: {}", ds.exit_code);
         }
-        Ok(ds.exit_code)
+        Ok(host_exit_code(&ds))
     }
 
     pub fn run_with_graphics(
@@ -544,7 +573,7 @@ impl App {
                 }
                 Ok(c)
             };
-            let code = dos::bat::run_bat(
+            let out = dos::bat::run_bat(
                 program,
                 args,
                 plan.drivers.clone(),
@@ -557,20 +586,31 @@ impl App {
                     no_stdin_keys: false,
                     no_log,
                     fs: self.filesystem.clone(),
+                    time: self.time.clone(),
                 },
                 Box::new(cpu_factory),
                 &mut display,
                 &mut pump,
             )?;
-            log::info!("Batch exited with code: {}", code);
-            return Ok(code);
+            log::info!("Batch exited with code: {}", out.code);
+            return Ok(if out.emulator_stopped {
+                emu_diag::EXIT_EMULATOR_STOP
+            } else {
+                out.code
+            });
         }
 
         let mut cpu = loader::make_cpu(true)?;
         cpu.set_model(model);
         cpu.set_stop_format(stop_fmt);
-        let mut ds =
-            loader::load_executable(program.clone(), cpu, &self.machine, &self.environment, args)?;
+        let mut ds = loader::load_executable(
+            program.clone(),
+            cpu,
+            &self.machine,
+            &self.time,
+            &self.environment,
+            args,
+        )?;
         ds.process_manager.current_psp = ds.cpu.registers.ds();
         let main_name = program
             .file_name()
@@ -599,7 +639,7 @@ impl App {
         ds.filesystem
             .set_search_path_from_env(self.environment.get("PATH").unwrap_or(""));
         self.apply_workdir(&mut ds.filesystem, &workdir);
-        while !ds.cpu.halted && !ds.program_terminated {
+        while !ds.cpu.is_stopped() && !ds.program_terminated {
             if !window.is_open() {
                 break;
             }
@@ -608,7 +648,7 @@ impl App {
         if ds.program_terminated {
             log::info!("Program exited with code: {}", ds.exit_code);
         }
-        Ok(ds.exit_code)
+        Ok(host_exit_code(&ds))
     }
 
     fn apply_workdir(&self, fs: &mut dos::filesystem::FileSystem, workdir: &Path) {
@@ -1192,5 +1232,42 @@ show_stop_panel = false
         assert!(app.upsert_mount("C").is_err());
         assert!(app.upsert_mount("1=./x").is_err());
         assert!(app.upsert_mount("C=").is_err());
+    }
+
+    #[test]
+    fn wrong_pic_base_is_fatal_at_load() {
+        let p = tmp_cfg("picbase");
+        std::fs::write(&p, "[interrupts]\npic_master_base = 16\n").unwrap();
+        let e = App::load_from_file(Some(p.clone())).unwrap_err();
+        assert!(e.to_string().contains("pic_master_base"), "{e}");
+        let _ = std::fs::remove_file(&p);
+    }
+
+    #[test]
+    fn host_exit_code_separates_stop_from_success() {
+        use bus::Motherboard;
+        let mut ds = dos::DosSystem::new(
+            Motherboard::new(0x40000, x86::model::CpuModel::default().cpu_hz_nz()),
+            x86::cpu::X86Cpu::new(),
+            MachineConfig::default(),
+            TimeConfig::default(),
+            EnvironmentConfig::default(),
+        );
+        // ещё ничего не завершилось (окно закрыто / внешний break)
+        assert_eq!(host_exit_code(&ds), 0);
+        // программа вернула свой код
+        ds.program_terminated = true;
+        ds.exit_code = 3;
+        assert_eq!(host_exit_code(&ds), 3);
+        // эмулятор сдался: отчёт есть, program_terminated нет
+        ds.program_terminated = false;
+        ds.exit_code = 0;
+        x86::stop::halt(&mut ds.cpu, emu_diag::StopKind::Opcode, "test");
+        assert_eq!(host_exit_code(&ds), emu_diag::EXIT_EMULATOR_STOP);
+        assert_ne!(
+            host_exit_code(&ds),
+            0,
+            "пробел эмулятора не должен выглядеть успехом"
+        );
     }
 }

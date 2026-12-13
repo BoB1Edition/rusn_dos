@@ -17,3 +17,4 @@ pub use filesystem::{DiskDriver, FileSystem};
 pub use system::{DosSystem, EmsState};
 pub mod bat;
 pub mod process;
+pub mod calendar;

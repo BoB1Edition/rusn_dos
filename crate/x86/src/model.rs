@@ -1,7 +1,23 @@
-// Ver: 1 File: crate/x86/src/model.rs
+// Ver: 3 File: crate/x86/src/model.rs
 //! Модель эмулируемого процессора (T0.7.3).
 //! Семантика ISA принадлежит x86; имя модели в конфиге — строка (Q158=D).
 //! Гейтинг опкодов по модели — T2.0, здесь только описание.
+use std::num::NonZeroU32;
+
+/// Константа частоты: ноль — ошибка КОМПИЛЯЦИИ, а не рантайма (Q188=B).
+const fn hz(v: u32) -> NonZeroU32 {
+    match NonZeroU32::new(v) {
+        Some(v) => v,
+        None => panic!("cpu_hz must be non-zero"),
+    }
+}
+
+const HZ_I8086: NonZeroU32 = hz(4_770_000);
+const HZ_I80186: NonZeroU32 = hz(8_000_000);
+const HZ_I80286: NonZeroU32 = hz(12_000_000);
+const HZ_I80386: NonZeroU32 = hz(33_000_000);
+const HZ_I486DX2: NonZeroU32 = hz(66_000_000);
+const HZ_PENTIUM: NonZeroU32 = hz(100_000_000);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CpuModel {
@@ -43,15 +59,18 @@ impl CpuModel {
         }
     }
 
-    /// Тактовая частота для T0.1 (бюджет тактов на кадр).
     pub fn cpu_hz(self) -> u32 {
+        self.cpu_hz_nz().get()
+    }
+
+    pub fn cpu_hz_nz(self) -> NonZeroU32 {
         match self {
-            CpuModel::I8086 => 4_770_000,
-            CpuModel::I80186 => 8_000_000,
-            CpuModel::I80286 => 12_000_000,
-            CpuModel::I80386 => 33_000_000,
-            CpuModel::I486Dx2 => 66_000_000,
-            CpuModel::Pentium => 100_000_000,
+            CpuModel::I8086 => HZ_I8086,
+            CpuModel::I80186 => HZ_I80186,
+            CpuModel::I80286 => HZ_I80286,
+            CpuModel::I80386 => HZ_I80386,
+            CpuModel::I486Dx2 => HZ_I486DX2,
+            CpuModel::Pentium => HZ_PENTIUM,
         }
     }
 
@@ -123,5 +142,15 @@ mod tests {
         assert!(CpuModel::I486Dx2.has_integrated_fpu());
         assert!(!CpuModel::I486Dx2.has_cpuid());
         assert!(CpuModel::Pentium.has_cpuid());
+    }
+
+    #[test]
+    fn hz_table_is_nonzero() {
+        for m in [
+            CpuModel::I8086, CpuModel::I80186, CpuModel::I80286,
+            CpuModel::I80386, CpuModel::I486Dx2, CpuModel::Pentium,
+        ] {
+            assert_eq!(m.cpu_hz_nz().get(), m.cpu_hz());
+        }
     }
 }

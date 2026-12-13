@@ -1,4 +1,4 @@
-// Ver: 4 File: ./crate/x86/src/instructions/bit.rs
+// Ver: 7 File: ./crate/x86/src/instructions/bit.rs
 use crate::cpu::X86Cpu;
 use crate::flags;
 use crate::modrm::ModRm;
@@ -220,7 +220,9 @@ pub fn bt_group(cpu: &mut X86Cpu, machine: &mut dyn Machine) {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::model;
+
+use super::*;
     use bus::{Cpu, Motherboard};
 
     const CODE_SEG: u16 = 0x0100; // phys 0x1000
@@ -228,7 +230,7 @@ mod tests {
 
     fn setup(bytes: &[u8]) -> (X86Cpu, Motherboard) {
         let mut cpu = X86Cpu::new();
-        let mut mb = Motherboard::new(0x40000);
+        let mut mb = Motherboard::new(0x40000, model::CpuModel::default().cpu_hz_nz());
         cpu.registers.set_cs(CODE_SEG);
         cpu.registers.set_ip(0);
         cpu.registers.set_ds(DATA_SEG);

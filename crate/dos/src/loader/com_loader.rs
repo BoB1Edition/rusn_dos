@@ -1,6 +1,6 @@
-// Ver: 4 File: crate/dos/src/loader/com_loader.rs
+// Ver: 6 File: crate/dos/src/loader/com_loader.rs
 use bus::{Machine, Motherboard};
-use emu_config::{EnvironmentConfig, MachineConfig};
+use emu_config::{EnvironmentConfig, MachineConfig, TimeConfig};
 use x86::cpu::X86Cpu;
 
 use crate::consts::{DOS_MEMORY_SIZE, MAX_MCB_SEGMENT, MCB_SIGNATURE_LAST, MCB_SIGNATURE_NON_LAST};
@@ -23,13 +23,15 @@ impl ComLoader {
         self,
         cpu: X86Cpu,
         config: &MachineConfig,
+        time: &TimeConfig,
         env: &EnvironmentConfig,
         args: Vec<String>,
     ) -> Result<DosSystem, Box<dyn std::error::Error>> {
         const PSP_SEGMENT: u16 = 0x1000;
         const CODE_OFFSET: u16 = 0x0100;
         const STACK_TOP: u16 = 0xFFFE;
-        let mut machine = Motherboard::new(DOS_MEMORY_SIZE);
+        let hz = cpu.model().cpu_hz_nz();
+        let mut machine = Motherboard::new(DOS_MEMORY_SIZE, hz);
         let env_segment =
             crate::loader::psp::build_environment_block(&mut machine, PSP_SEGMENT, env);
 
@@ -58,7 +60,7 @@ impl ComLoader {
             owner: PSP_SEGMENT,
             size: com_paragraphs,
         };
-        let mut sys = DosSystem::new(machine, cpu, config.clone(), env.clone());
+        let mut sys = DosSystem::new(machine, cpu, config.clone(), time.clone(), env.clone());
         sys.first_mcb_segment = PSP_SEGMENT - 1;
         sys.dta_segment = PSP_SEGMENT;
         sys.dta_offset = 0x0080;

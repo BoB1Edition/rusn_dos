@@ -1,4 +1,4 @@
-// Ver: 2 File: ./crate/x86/src/stop.rs
+// Ver: 3 File: ./crate/x86/src/stop.rs
 
 //! Единая точка построения отчёта и фатальной остановки (Q8=C).
 //! Заменяет четыре прежних дубля halt-логики.
@@ -51,7 +51,7 @@ pub fn build(cpu: &X86Cpu, kind: StopKind, detail: impl Into<String>) -> StopRep
 pub fn finish(cpu: &mut X86Cpu, report: StopReport) {
     log::error!("{}", cpu.stop_format().render(&report));
     cpu.stop = Some(report);
-    cpu.halted = true;
+    cpu.mark_stopped();
     let _ = cpu.tracer.flush();
 }
 

@@ -1,4 +1,4 @@
-// Ver: 2 File: ./crate/x86/src/lib.rs
+// Ver: 3 File: ./crate/x86/src/lib.rs
 pub mod registers;
 pub mod cpu;
 pub mod flags;
@@ -9,3 +9,4 @@ pub mod tracer;
 pub mod fpu;
 pub mod stop;
 pub mod model;
+pub mod timing;

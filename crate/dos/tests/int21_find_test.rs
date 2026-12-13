@@ -1,8 +1,8 @@
-// Ver: 3 File: crate/dos/tests/int21_find_test.rs
+// Ver: 4 File: crate/dos/tests/int21_find_test.rs
 
 use bus::{Machine, Motherboard};
 use dos::{DiskDriver, DosSystem};
-use emu_config::{EnvironmentConfig, MachineConfig};
+use emu_config::{EnvironmentConfig, MachineConfig, TimeConfig};
 use x86::cpu::X86Cpu;
 
 const DTA_A: u32 = 0x20000; // 0x2000:0x0000
@@ -19,9 +19,10 @@ fn tmp_root(tag: &str) -> std::path::PathBuf {
 
 fn system(root: std::path::PathBuf) -> DosSystem {
     let mut sys = DosSystem::new(
-        Motherboard::new(0x40000),
+        Motherboard::new(0x40000, x86::model::CpuModel::default().cpu_hz_nz()),
         X86Cpu::new(),
         MachineConfig::default(),
+        TimeConfig::default(),
         EnvironmentConfig::default(),
     );
     sys.filesystem

@@ -1,4 +1,4 @@
-// Ver: 6 File: crate/dos/src/loader/exe_loader.rs
+// Ver: 8 File: crate/dos/src/loader/exe_loader.rs
 use crate::consts::{DOS_MEMORY_SIZE, MAX_MCB_SEGMENT, MCB_SIGNATURE_LAST, MCB_SIGNATURE_NON_LAST};
 use crate::ivt::init_ivt;
 use crate::loader::exe_header::MzHeader;
@@ -6,7 +6,7 @@ use crate::mcb::MCB;
 use crate::system::DosSystem;
 use bus::{Machine, Motherboard};
 
-use emu_config::{EnvironmentConfig, MachineConfig};
+use emu_config::{EnvironmentConfig, MachineConfig, TimeConfig};
 use x86::cpu::X86Cpu;
 use x86::instructions::stack;
 
@@ -72,12 +72,14 @@ impl ExeLoader {
         &mut self,
         cpu: X86Cpu,
         config: &MachineConfig,
+        time: &TimeConfig,
         env: &EnvironmentConfig,
         args: Vec<String>,
     ) -> Result<DosSystem, Box<dyn std::error::Error>> {
         const LOAD_SEGMENT: u16 = 0x1000;
         const PSP_SEGMENT: u16 = LOAD_SEGMENT - 0x10;
-        let mut machine = Motherboard::new(DOS_MEMORY_SIZE);
+        let hz = cpu.model().cpu_hz_nz();
+        let mut machine = Motherboard::new(DOS_MEMORY_SIZE, hz);
         let env_segment =
             crate::loader::psp::build_environment_block(&mut machine, PSP_SEGMENT, env);
 
@@ -134,7 +136,7 @@ impl ExeLoader {
             code_data.len(),
         );
         self.apply_relocations(&mut machine, LOAD_SEGMENT);
-        let mut sys = DosSystem::new(machine, cpu, config.clone(), env.clone());
+        let mut sys = DosSystem::new(machine, cpu, config.clone(), time.clone(), env.clone());
         sys.first_mcb_segment = PSP_SEGMENT - 1;
         sys.dta_segment = PSP_SEGMENT;
         sys.dta_offset = 0x0080;

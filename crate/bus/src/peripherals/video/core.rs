@@ -1,4 +1,4 @@
-// Ver: 1 File: ./crate/bus/src/peripherals/video/core.rs
+// Ver: 3 File: ./crate/bus/src/peripherals/video/core.rs
 use std::cell::Cell;
 
 use super::dac::{ac_defaults, default_dac_palette};
@@ -11,7 +11,8 @@ pub struct VideoMemory {
     pub dirty: bool,
     pub cursor_row: u8,
     pub cursor_col: u8,
-    pub(crate) retrace_epoch: std::time::Instant,
+    pub(crate) time_ns: u64,
+    pub(crate) ns_acc: u64,
     pub attr_flip_flop: bool,
     pub dac: [[u8; 3]; 256],
     pub dac_pixel_mask: u8,
@@ -57,7 +58,8 @@ impl VideoMemory {
             dirty: false,
             cursor_row: 0,
             cursor_col: 0,
-            retrace_epoch: std::time::Instant::now(),
+            time_ns: 0,
+            ns_acc: 0,
             attr_flip_flop: false,
             dac: default_dac_palette(),
             dac_pixel_mask: 0xFF,
@@ -94,20 +96,34 @@ impl VideoMemory {
     const HFRAME_NS: u128 = 63_500;
     const HBLANK_NS: u128 = 11_000;
 
+        pub fn advance_cycles(&mut self, cycles: u64, cpu_hz: u32) {
+        if cycles <= u32::MAX as u64 {
+            let num = self.ns_acc + cycles * 1_000_000_000u64;
+            self.time_ns = self.time_ns.wrapping_add(num / (cpu_hz as u64));
+            self.ns_acc = num % (cpu_hz as u64);
+        } else {
+            let hz = cpu_hz as u128;
+            let num = self.ns_acc as u128 + (cycles as u128) * 1_000_000_000u128;
+            self.time_ns = self.time_ns.wrapping_add((num / hz) as u64);
+            self.ns_acc = (num % hz) as u64;
+        }
+        let on = self.blink_phase_on();
+        if on != self.blink_on {
+            self.blink_on = on;
+            if self.blink_enabled() && self.mode == VideoMode::Text80x25 {
+                self.dirty = true;
+            }
+        }
+    }
+
     pub fn input_status_1(&mut self) -> u8 {
         self.attr_flip_flop = false;
-
-        let t = self.retrace_epoch.elapsed().as_nanos();
+        let t = self.time_ns as u128;
         let vblank = t % Self::FRAME_NS >= Self::FRAME_NS - Self::VBLANK_NS;
         let hblank = t % Self::HFRAME_NS >= Self::HFRAME_NS - Self::HBLANK_NS;
-
         let mut status = 0u8;
-        if hblank || vblank {
-            status |= 0x01;
-        }
-        if vblank {
-            status |= 0x08;
-        }
+        if hblank || vblank { status |= 0x01; }
+        if vblank { status |= 0x08; }
         status
     }
 
@@ -465,5 +481,83 @@ impl VideoMemory {
 impl Default for VideoMemory {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const HZ: u32 = 66_000_000;
+    /// 6600 тактов = ровно 100_000 нс (без остатка).
+    const STEP: u64 = (HZ / 10_000) as u64;
+    /// 1_100_000 тактов ≈ кадр 16.6667 мс (с остатком — проверяет ns_acc).
+    const FRAME_CYCLES: u64 = (HZ / 60) as u64;
+
+    /// Б64: retrace — функция тактов, а не хост-времени (P4).
+    /// vblank = последние 1.4 мс кадра, т.е. с 15.267 мс.
+    #[test]
+    fn retrace_is_deterministic_from_cycles() {
+        let mut a = VideoMemory::new();
+        let mut b = VideoMemory::new();
+
+        // 100 шагов = 10.0 мс — середина кадра, далеко от vblank.
+        for _ in 0..100 {
+            a.advance_cycles(STEP, HZ);
+            b.advance_cycles(STEP, HZ);
+        }
+        assert_eq!(a.time_ns, 10_000_000);
+        assert_eq!(a.time_ns, b.time_ns, "P4: одинаковые такты → одинаковое время");
+        assert_eq!(a.input_status_1(), b.input_status_1());
+        assert_eq!(a.input_status_1() & 0x08, 0, "10 мс < 15.267 мс → не vblank");
+
+        // ещё 60 шагов = 16.0 мс — внутри окна vblank (15.267…16.667).
+        for _ in 0..60 {
+            a.advance_cycles(STEP, HZ);
+        }
+        assert_eq!(a.time_ns, 16_000_000);
+        assert_ne!(a.input_status_1() & 0x08, 0, "16 мс → vertical retrace");
+    }
+
+    /// Мерцание переключается по тактам, без вызова blink_tick.
+    /// Точки взяты в СЕРЕДИНЕ половин периода (23 и 7), не на границе.
+    #[test]
+    fn blink_toggles_by_cycles() {
+        let mut v = VideoMemory::new();
+        assert!(v.blink_on, "после reset фаза ON");
+
+        // 24 кадра → frames = 23, 23 % 32 = 23 → половина OFF (16..31).
+        for _ in 0..24 {
+            v.advance_cycles(FRAME_CYCLES, HZ);
+        }
+        assert!(!v.blink_on, "23-й кадр → фаза OFF");
+
+        // ещё 16 кадров → frames = 39, 39 % 32 = 7 → снова ON.
+        for _ in 0..16 {
+            v.advance_cycles(FRAME_CYCLES, HZ);
+        }
+        assert!(v.blink_on, "полный период → фаза вернулась в ON");
+    }
+
+    /// ns_acc не теряет дробную часть: 3 кадра по 16_666_666.67 нс
+    /// дают ровно 50_000_000, а не 49_999_998.
+    #[test]
+    fn ns_accumulator_does_not_drift() {
+        let mut v = VideoMemory::new();
+        for _ in 0..3 {
+            v.advance_cycles(FRAME_CYCLES, HZ);
+        }
+        assert_eq!(v.time_ns, 50_000_000, "остаток нс обязан переноситься");
+    }
+
+    #[test]
+    fn cycle_conversion_paths_agree_at_boundary() {
+        let mut a = VideoMemory::new();
+        let mut b = VideoMemory::new();
+        a.advance_cycles((u32::MAX as u64) + 1, HZ); // u128-путь
+        b.advance_cycles(u32::MAX as u64, HZ);       // u64-путь, два шага
+        b.advance_cycles(1, HZ);
+        assert_eq!(a.time_ns, b.time_ns);
+        assert_eq!(a.ns_acc, b.ns_acc);
     }
 }

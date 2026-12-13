@@ -1,11 +1,11 @@
-// Ver: 4 File: crate/dos/src/loader/mod.rs
+// Ver: 5 File: crate/dos/src/loader/mod.rs
 pub mod com_loader;
 pub mod exe_header;
 pub mod exe_loader;
 pub mod psp;
 
 use crate::system::{DosSystem, ExecRequest};
-use emu_config::{EnvironmentConfig, MachineConfig};
+use emu_config::{EnvironmentConfig, MachineConfig, TimeConfig};
 use std::path::PathBuf;
 use x86::cpu::X86Cpu;
 
@@ -38,17 +38,18 @@ pub fn load_executable(
     path: PathBuf,
     cpu: X86Cpu,
     config: &MachineConfig,
+    time: &TimeConfig,
     env: &EnvironmentConfig,
     args: Vec<String>,
 ) -> Result<DosSystem, Box<dyn std::error::Error>> {
     let mut sys = match detect_executable_type(&path) {
         ExecutableType::Com => {
             let loader = com_loader::ComLoader::from_file(&path)?;
-            loader.exec(cpu, config, env, args)?
+            loader.exec(cpu, config, time, env, args)?
         }
         ExecutableType::Exe => {
             let mut loader = exe_loader::ExeLoader::from_file(&path)?;
-            loader.exec(cpu, config, env, args)?
+            loader.exec(cpu, config, time, env, args)?
         }
     };
     sys.init_sysvars();

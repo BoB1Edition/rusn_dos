@@ -1,4 +1,4 @@
-// Ver: 2 File: crate/dos/src/bat/runner/flow.rs
+// Ver: 3 File: crate/dos/src/bat/runner/flow.rs
 
 use std::thread;
 use std::time::Duration;
@@ -20,7 +20,7 @@ pub(crate) fn child_loop<'d>(
     cfg: &BatConfig,
 ) -> (Result<u8, String>, Option<&'d mut dyn Display>) {
     let result = loop {
-        if ds.cpu.halted || ds.program_terminated {
+        if ds.cpu.is_stopped() || ds.program_terminated {
             break Ok(if ds.program_terminated {
                 ds.exit_code
             } else {

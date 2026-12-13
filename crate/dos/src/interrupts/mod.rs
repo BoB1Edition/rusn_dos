@@ -1,4 +1,4 @@
-// Ver: 2 File: crate/dos/src/interrupts/mod.rs
+// Ver: 4 File: crate/dos/src/interrupts/mod.rs
 
 pub mod bios;
 pub mod dos;
@@ -24,7 +24,7 @@ pub fn dispatch(sys: &mut DosSystem, vector: u8) {
         0x20 => {
             sys.exit_code = 0;
             sys.program_terminated = true;
-            sys.cpu.halted = true;
+            sys.cpu.mark_stopped();
         }
         0x21 => dos::handle_int21(sys),
         0x2F => dos::handle_int2f(sys),

@@ -1,4 +1,4 @@
-// Ver: 4 File: ./crate/x86/src/instructions/group.rs
+// Ver: 6 File: ./crate/x86/src/instructions/group.rs
 use crate::cpu::X86Cpu;
 use crate::flags;
 use crate::instructions::stack;
@@ -487,7 +487,9 @@ fn div_checked(dividend: u64, divisor: u64, q_max: u64) -> Option<(u64, u64)> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::model;
+
+use super::*;
     use bus::{Cpu, Motherboard};
 
     // Код кладём по физическому 0x1000 (CS=0100:0000).
@@ -499,7 +501,7 @@ mod tests {
 
     fn setup() -> (X86Cpu, Motherboard) {
         let mut cpu = X86Cpu::new();
-        let mut mb = Motherboard::new(0x20000);
+        let mut mb = Motherboard::new(0x40000, model::CpuModel::default().cpu_hz_nz());
         cpu.registers.set_cs(CODE_SEG);
         cpu.registers.set_ip(0);
         cpu.registers.set_ss(0x1000); // стек: 0x10000..0x10FFE, код не задевает

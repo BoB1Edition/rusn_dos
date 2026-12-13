@@ -1,4 +1,4 @@
-// Ver: 2 File: crate/x86/src/fpu/esc.rs
+// Ver: 4 File: crate/x86/src/fpu/esc.rs
 use crate::cpu::X86Cpu;
 use crate::fpu::{F80, arith, control, convert};
 use crate::modrm::ModRm;
@@ -525,6 +525,7 @@ mod tests {
     use super::*;
     use crate::fpu::F80;
     use crate::fpu::state::CTRL_DEFAULT;
+use crate::model;
     use bus::Motherboard;
 
     fn fresh_cpu() -> X86Cpu {
@@ -537,9 +538,10 @@ mod tests {
     #[test]
     fn test_em_blocks_esc() {
         let mut cpu = fresh_cpu();
-        let mut mb = Motherboard::new(64);
+        let mut mb = Motherboard::new(0x40000, model::CpuModel::default().cpu_hz_nz());
         cpu.cr0 = CR0_EM;
         execute_esc(&mut cpu, &mut mb, 0xD9);
+        // WRONG-BEHAVIOR Б234 / F4: должен быть #NM (вектор 7), а не halted.
         assert!(cpu.halted, "CR0.EM must block FPU ESC");
         assert_eq!(cpu.registers.eip(), 0);
         assert_eq!(cpu.fpu.control, CTRL_DEFAULT);
@@ -548,9 +550,10 @@ mod tests {
     #[test]
     fn test_ts_blocks_esc_db() {
         let mut cpu = fresh_cpu();
-        let mut mb = Motherboard::new(64);
+        let mut mb = Motherboard::new(0x40000, model::CpuModel::default().cpu_hz_nz());
         cpu.cr0 = CR0_TS;
         execute_esc(&mut cpu, &mut mb, 0xDB);
+        // WRONG-BEHAVIOR Б234 / F4: должен быть #NM, а не halted.
         assert!(cpu.halted, "CR0.TS must block FPU ESC");
         assert_eq!(cpu.registers.eip(), 0);
     }
@@ -558,10 +561,11 @@ mod tests {
     #[test]
     fn test_d9_ts_blocks_esc() {
         let mut cpu = fresh_cpu();
-        let mut mb = Motherboard::new(64);
+        let mut mb = Motherboard::new(0x40000, model::CpuModel::default().cpu_hz_nz());
         cpu.cr0 = CR0_TS;
         mb.write_mem_u8(0, 0xE0);
         execute_esc(&mut cpu, &mut mb, 0xD9);
+        // WRONG-BEHAVIOR Б234 / F4: должен быть #NM, а не halted.
         assert!(cpu.halted, "D9 must block on CR0.TS");
         assert_eq!(cpu.registers.eip(), 0, "ModRM не должен читаться");
         assert_eq!(cpu.fpu.control, CTRL_DEFAULT);
@@ -570,7 +574,7 @@ mod tests {
     #[test]
     fn test_fldcw_memory() {
         let mut cpu = fresh_cpu();
-        let mut mb = Motherboard::new(64);
+        let mut mb = Motherboard::new(0x40000, model::CpuModel::default().cpu_hz_nz());
         cpu.registers.set_bx(0);
         cpu.registers.set_si(0);
         mb.write_mem_u16(0x10, 0x1234);
@@ -585,7 +589,7 @@ mod tests {
     #[test]
     fn test_fnstcw_memory() {
         let mut cpu = fresh_cpu();
-        let mut mb = Motherboard::new(64);
+        let mut mb = Motherboard::new(0x40000, model::CpuModel::default().cpu_hz_nz());
         cpu.registers.set_bx(0);
         cpu.registers.set_si(0);
         cpu.fpu.control = 0xABCD;
@@ -600,7 +604,7 @@ mod tests {
     #[test]
     fn test_dc_fadd_st1_st0() {
         let mut cpu = fresh_cpu();
-        let mut mb = Motherboard::new(64);
+        let mut mb = Motherboard::new(0x40000, model::CpuModel::default().cpu_hz_nz());
         cpu.fpu
             .push(F80::from_parts(false, 16384, 1u64 << 63))
             .unwrap();
@@ -621,7 +625,7 @@ mod tests {
     #[test]
     fn test_dc_fadd_m64() {
         let mut cpu = fresh_cpu();
-        let mut mb = Motherboard::new(64);
+        let mut mb = Motherboard::new(0x40000, model::CpuModel::default().cpu_hz_nz());
         cpu.registers.set_bx(0);
         cpu.registers.set_si(0);
 
@@ -642,7 +646,7 @@ mod tests {
     #[test]
     fn test_dc_fcom_st0_st1() {
         let mut cpu = fresh_cpu();
-        let mut mb = Motherboard::new(64);
+        let mut mb = Motherboard::new(0x40000, model::CpuModel::default().cpu_hz_nz());
         cpu.fpu
             .push(F80::from_parts(false, 16384, 1u64 << 63))
             .unwrap();
@@ -663,7 +667,7 @@ mod tests {
     #[test]
     fn test_dc_fsub_st1_st0() {
         let mut cpu = fresh_cpu();
-        let mut mb = Motherboard::new(64);
+        let mut mb = Motherboard::new(0x40000, model::CpuModel::default().cpu_hz_nz());
         cpu.fpu
             .push(F80::from_parts(false, 16384, 0xC000_0000_0000_0000))
             .unwrap();
@@ -680,7 +684,7 @@ mod tests {
     #[test]
     fn test_dc_fdiv_st1_st0() {
         let mut cpu = fresh_cpu();
-        let mut mb = Motherboard::new(64);
+        let mut mb = Motherboard::new(0x40000, model::CpuModel::default().cpu_hz_nz());
         cpu.fpu
             .push(F80::from_parts(false, 16385, 1u64 << 63))
             .unwrap();
@@ -699,7 +703,7 @@ mod tests {
     #[test]
     fn test_fnstsw_m16_memory() {
         let mut cpu = fresh_cpu();
-        let mut mb = Motherboard::new(64);
+        let mut mb = Motherboard::new(0x40000, model::CpuModel::default().cpu_hz_nz());
         cpu.registers.set_bx(0);
         cpu.registers.set_si(0);
         cpu.fpu.status = 0x0034;
@@ -714,7 +718,7 @@ mod tests {
     #[test]
     fn test_fninit_db_e3() {
         let mut cpu = fresh_cpu();
-        let mut mb = Motherboard::new(64);
+        let mut mb = Motherboard::new(0x40000, model::CpuModel::default().cpu_hz_nz());
         cpu.fpu.push(F80::one(false)).unwrap();
         cpu.fpu.status = 0xFFFF;
         cpu.fpu.control = 0;
@@ -731,7 +735,7 @@ mod tests {
     fn test_fnstsw_ax_df_e0() {
         use crate::fpu::state::{STAT_C0, STAT_PE};
         let mut cpu = fresh_cpu();
-        let mut mb = Motherboard::new(64);
+        let mut mb = Motherboard::new(0x40000, model::CpuModel::default().cpu_hz_nz());
         let status = STAT_C0 | STAT_PE | (3u16 << 11);
         cpu.fpu.status = status;
         mb.write_mem_u8(0, 0xE0);
@@ -745,7 +749,7 @@ mod tests {
     #[test]
     fn test_d8_fadd_st0_st1() {
         let mut cpu = fresh_cpu();
-        let mut mb = Motherboard::new(64);
+        let mut mb = Motherboard::new(0x40000, model::CpuModel::default().cpu_hz_nz());
         cpu.fpu.push(F80::one(false)).unwrap();
         cpu.fpu
             .push(F80::from_parts(false, 16384, 1u64 << 63))
@@ -763,7 +767,7 @@ mod tests {
     #[test]
     fn test_d8_fadd_m32() {
         let mut cpu = fresh_cpu();
-        let mut mb = Motherboard::new(64);
+        let mut mb = Motherboard::new(0x40000, model::CpuModel::default().cpu_hz_nz());
         cpu.registers.set_bx(0);
         cpu.registers.set_si(0);
         cpu.fpu.push(F80::one(false)).unwrap();
@@ -781,7 +785,7 @@ mod tests {
     #[test]
     fn test_d8_fcom_st0_st1() {
         let mut cpu = fresh_cpu();
-        let mut mb = Motherboard::new(64);
+        let mut mb = Motherboard::new(0x40000, model::CpuModel::default().cpu_hz_nz());
         cpu.fpu.push(F80::one(false)).unwrap();
         cpu.fpu
             .push(F80::from_parts(false, 16384, 1u64 << 63))
@@ -800,7 +804,7 @@ mod tests {
     #[test]
     fn test_d8_fcomp_st0_st1() {
         let mut cpu = fresh_cpu();
-        let mut mb = Motherboard::new(64);
+        let mut mb = Motherboard::new(0x40000, model::CpuModel::default().cpu_hz_nz());
         cpu.fpu
             .push(F80::from_parts(false, 16384, 1u64 << 63))
             .unwrap();
@@ -820,7 +824,7 @@ mod tests {
     #[test]
     fn test_d8_fsub_st0_st1() {
         let mut cpu = fresh_cpu();
-        let mut mb = Motherboard::new(64);
+        let mut mb = Motherboard::new(0x40000, model::CpuModel::default().cpu_hz_nz());
         cpu.fpu.push(F80::one(false)).unwrap();
         cpu.fpu
             .push(F80::from_parts(false, 16384, 0xC000_0000_0000_0000))
@@ -837,7 +841,7 @@ mod tests {
     #[test]
     fn test_d8_fdiv_st0_st1() {
         let mut cpu = fresh_cpu();
-        let mut mb = Motherboard::new(64);
+        let mut mb = Motherboard::new(0x40000, model::CpuModel::default().cpu_hz_nz());
         cpu.fpu
             .push(F80::from_parts(false, 16384, 1u64 << 63))
             .unwrap();
@@ -856,7 +860,7 @@ mod tests {
     #[test]
     fn test_dd_ffree_st1() {
         let mut cpu = fresh_cpu();
-        let mut mb = Motherboard::new(64);
+        let mut mb = Motherboard::new(0x40000, model::CpuModel::default().cpu_hz_nz());
 
         cpu.fpu
             .push(F80::from_parts(false, 16384, 1u64 << 63))
@@ -876,7 +880,7 @@ mod tests {
     #[test]
     fn test_dd_fst_st1() {
         let mut cpu = fresh_cpu();
-        let mut mb = Motherboard::new(64);
+        let mut mb = Motherboard::new(0x40000, model::CpuModel::default().cpu_hz_nz());
 
         cpu.fpu
             .push(F80::from_parts(false, 16384, 1u64 << 63))
@@ -898,7 +902,7 @@ mod tests {
     #[test]
     fn test_dd_fstp_st1() {
         let mut cpu = fresh_cpu();
-        let mut mb = Motherboard::new(64);
+        let mut mb = Motherboard::new(0x40000, model::CpuModel::default().cpu_hz_nz());
 
         cpu.fpu
             .push(F80::from_parts(false, 16384, 1u64 << 63))
@@ -918,7 +922,7 @@ mod tests {
     #[test]
     fn test_dc_fsubr_st1_st0() {
         let mut cpu = fresh_cpu();
-        let mut mb = Motherboard::new(64);
+        let mut mb = Motherboard::new(0x40000, model::CpuModel::default().cpu_hz_nz());
         cpu.fpu
             .push(F80::from_parts(false, 16384, 0xC000_0000_0000_0000))
             .unwrap();
@@ -935,7 +939,7 @@ mod tests {
     #[test]
     fn test_dc_fdivr_st1_st0() {
         let mut cpu = fresh_cpu();
-        let mut mb = Motherboard::new(64);
+        let mut mb = Motherboard::new(0x40000, model::CpuModel::default().cpu_hz_nz());
         cpu.fpu
             .push(F80::from_parts(false, 16385, 1u64 << 63))
             .unwrap();
@@ -953,7 +957,7 @@ mod tests {
     #[test]
     fn test_d9_fld_m32() {
         let mut cpu = fresh_cpu();
-        let mut mb = Motherboard::new(64);
+        let mut mb = Motherboard::new(0x40000, model::CpuModel::default().cpu_hz_nz());
         cpu.registers.set_bx(0);
         cpu.registers.set_si(0);
         mb.write_mem_u32(0x10, 0x4000_0000);
@@ -968,7 +972,7 @@ mod tests {
     #[test]
     fn test_d9_fld_st1() {
         let mut cpu = fresh_cpu();
-        let mut mb = Motherboard::new(64);
+        let mut mb = Motherboard::new(0x40000, model::CpuModel::default().cpu_hz_nz());
         cpu.fpu
             .push(F80::from_parts(false, 16384, 1u64 << 63))
             .unwrap();
@@ -984,7 +988,7 @@ mod tests {
     #[test]
     fn test_d9_fxch_st1() {
         let mut cpu = fresh_cpu();
-        let mut mb = Motherboard::new(64);
+        let mut mb = Motherboard::new(0x40000, model::CpuModel::default().cpu_hz_nz());
         cpu.fpu
             .push(F80::from_parts(false, 16384, 1u64 << 63))
             .unwrap();
@@ -999,7 +1003,7 @@ mod tests {
     #[test]
     fn test_d9_fchs() {
         let mut cpu = fresh_cpu();
-        let mut mb = Motherboard::new(64);
+        let mut mb = Motherboard::new(0x40000, model::CpuModel::default().cpu_hz_nz());
         cpu.fpu.push(F80::one(false)).unwrap();
         mb.write_mem_u8(0, 0xE0);
         execute_esc(&mut cpu, &mut mb, 0xD9);
@@ -1010,7 +1014,7 @@ mod tests {
     #[test]
     fn test_d9_fabs() {
         let mut cpu = fresh_cpu();
-        let mut mb = Motherboard::new(64);
+        let mut mb = Motherboard::new(0x40000, model::CpuModel::default().cpu_hz_nz());
         cpu.fpu.push(F80::one(true)).unwrap();
         mb.write_mem_u8(0, 0xE1);
         execute_esc(&mut cpu, &mut mb, 0xD9);
@@ -1021,7 +1025,7 @@ mod tests {
     #[test]
     fn test_d9_fld1() {
         let mut cpu = fresh_cpu();
-        let mut mb = Motherboard::new(64);
+        let mut mb = Motherboard::new(0x40000, model::CpuModel::default().cpu_hz_nz());
         mb.write_mem_u8(0, 0xE8);
         execute_esc(&mut cpu, &mut mb, 0xD9);
         assert!(!cpu.halted);
@@ -1031,7 +1035,7 @@ mod tests {
     #[test]
     fn test_d9_fldz() {
         let mut cpu = fresh_cpu();
-        let mut mb = Motherboard::new(64);
+        let mut mb = Motherboard::new(0x40000, model::CpuModel::default().cpu_hz_nz());
         mb.write_mem_u8(0, 0xEE);
         execute_esc(&mut cpu, &mut mb, 0xD9);
         assert!(!cpu.halted);
@@ -1041,7 +1045,7 @@ mod tests {
     #[test]
     fn test_d9_fldpi() {
         let mut cpu = fresh_cpu();
-        let mut mb = Motherboard::new(64);
+        let mut mb = Motherboard::new(0x40000, model::CpuModel::default().cpu_hz_nz());
         mb.write_mem_u8(0, 0xEB);
         execute_esc(&mut cpu, &mut mb, 0xD9);
         assert!(!cpu.halted);
@@ -1052,7 +1056,7 @@ mod tests {
     #[test]
     fn test_d9_fsqrt() {
         let mut cpu = fresh_cpu();
-        let mut mb = Motherboard::new(64);
+        let mut mb = Motherboard::new(0x40000, model::CpuModel::default().cpu_hz_nz());
         cpu.fpu
             .push(F80::from_parts(false, 16385, 1u64 << 63))
             .unwrap();
@@ -1066,7 +1070,7 @@ mod tests {
     #[test]
     fn test_d9_frndint() {
         let mut cpu = fresh_cpu();
-        let mut mb = Motherboard::new(64);
+        let mut mb = Motherboard::new(0x40000, model::CpuModel::default().cpu_hz_nz());
         cpu.fpu.push(F80::one(false)).unwrap();
         cpu.fpu.pop().unwrap();
         cpu.fpu

@@ -1,4 +1,4 @@
-// Ver: 1 File: crate/x86/tests/common/mod.rs
+// Ver: 3 File: crate/x86/tests/common/mod.rs
 
 #![allow(dead_code)]
 //! Общая обвязка интеграционных тестов x86.
@@ -21,7 +21,7 @@ pub fn boot(code: &[u8]) -> (X86Cpu, Motherboard) {
 
 /// То же, но код начинается с произвольного IP-смещения внутри CODE_SEG.
 pub fn boot_at(code: &[u8], ip: u16) -> (X86Cpu, Motherboard) {
-    let mut mb = Motherboard::new(MEM_SIZE);
+    let mut mb = Motherboard::new(MEM_SIZE, x86::model::CpuModel::default().cpu_hz_nz());
     let mut cpu = X86Cpu::new();
     cpu.registers.set_cs(CODE_SEG);
     cpu.registers.set_ip(ip);
@@ -29,6 +29,7 @@ pub fn boot_at(code: &[u8], ip: u16) -> (X86Cpu, Motherboard) {
     cpu.registers.set_es(0);
     cpu.registers.set_ss(0);
     cpu.registers.set_sp(0x1000);
+    cpu.registers.set_flags(x86::flags::IF | 0x02);
     emit(&mut mb, ip, code);
     (cpu, mb)
 }

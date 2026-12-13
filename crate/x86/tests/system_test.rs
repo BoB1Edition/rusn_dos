@@ -1,4 +1,4 @@
-// Ver: 3 File: crate/x86/tests/system_test.rs
+// Ver: 4 File: crate/x86/tests/system_test.rs
 use bus::{Cpu, Machine, Motherboard};
 use x86::cpu::X86Cpu;
 use x86::flags;
@@ -147,4 +147,15 @@ fn arpl_in_real_mode_should_ud() {
     cpu.step(&mut board);
     assert_eq!(cpu.registers.ax(), 0x0003);
     assert!(flags::test_zf(cpu.registers.flags()));
+}
+
+#[test]
+fn hlt_with_if_set_is_idle() {
+    let (mut cpu, mut board) = boot(&[0xF4]);
+    cpu.registers.set_flags(flags::IF | 0x02);
+    cpu.step(&mut board);
+    assert!(cpu.is_halted(), "инструкции не выбираются");
+    assert!(cpu.is_idle());
+    assert!(!cpu.is_stopped(), "это не пробел эмулятора");
+    assert!(cpu.stop.is_none());
 }

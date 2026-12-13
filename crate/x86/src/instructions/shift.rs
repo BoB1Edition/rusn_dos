@@ -1,4 +1,4 @@
-// Ver: 2 File: ./crate/x86/src/instructions/shift.rs
+// Ver: 4 File: ./crate/x86/src/instructions/shift.rs
 use crate::cpu::X86Cpu;
 use crate::flags;
 use crate::modrm::ModRm;
@@ -272,14 +272,14 @@ fn sar(value: u32, count: u8, width: u32) -> (u32, bool, bool) {
 mod tests {
     use super::*;
     use bus::{Cpu, Motherboard};
-    use crate::flags;
+    use crate::{flags, model};
 
     const CODE_SEG: u16 = 0x0100; // phys 0x1000
     const DATA_SEG: u16 = 0x2000; // phys 0x20000
 
     fn setup(bytes: &[u8]) -> (X86Cpu, Motherboard) {
         let mut cpu = X86Cpu::new();
-        let mut mb = Motherboard::new(0x40000);
+        let mut mb = Motherboard::new(0x40000, model::CpuModel::default().cpu_hz_nz());
         cpu.registers.set_cs(CODE_SEG);
         cpu.registers.set_ip(0);
         cpu.registers.set_ds(DATA_SEG);
