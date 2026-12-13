@@ -6,7 +6,8 @@
 
 1. **Одна точка остановки.** Все фатальные остановки CPU проходят через `crate/x86/src/stop.rs`: `stop::halt(cpu, kind, detail)` / `stop::halt_modrm(cpu, kind, detail, modrm)`. НЕ писать на местах `log + halted = true` вручную.
 2. **Лист-крейт данных.** `emu_diag` содержит только сериализуемые structs и форматы; не знает про CPU/шину/DOS. Слои наполняют его: x86 → регистры/FPU/ModRM, dos → PSP/AH, bus → порт.
-3. **Формат вывода выбирается.** `TraceFormat` (трасса) и `StopFormat` (отчёт) парсятся из строк (`default|dosbox|json|fixed`, `text|json`); пока не проброшены в CLI — доступны программно.
+3. **Формат вывода выбирается.** `TraceFormat` (трасса) и `StopFormat` (отчёт) парсятся из строк (`default|dosbox|json|fixed`, `text|json`); в CLI проброшены как `--log-format` / `--stop-format` (13.12.2026; DosBox/JSON-трассы — заглушки → fallback Default).
+4. **Отличимый код выхода.** `emu_diag::EXIT_EMULATOR_STOP = 70` — процесс завершается 70 при фатальной остановке эмулятора (не путать с кодом DOS-программы). См. `src/app.rs::host_exit_code`.
 
 ## StopKind — класс остановки
 
@@ -85,4 +86,10 @@ DOS    : AH=4B AL=00 PSP=072F exit=0
 1. Новый класс остановки → добавить `StopKind` variant (+ `as_str`/`title`), поправить `to_text` если нужно.
 2. Новый снапшот (например звук, мышь) → struct + `Option`-поле в `StopReport`, заполнить в соответствующем слое.
 3. Новый формат трассы → variant `TraceFormat`, реализовать синк в `tracer.rs`, `is_stub` вернуть `false`.
-4. CLI: пробросить `--trace-format`/`--stop-format` — задача (TODO.md раздел 4.7, ERRORS.md).
+4. CLI уже проброшен (`--log-format`/`--stop-format` в `src/main.rs` → `apply_cli_overrides`).
+
+## Прочее
+
+- `EXIT_EMULATOR_STOP = 70` — код выхода при фатальной остановке (см. принцип 4).
+- `StopKind::HaltedIfClear` — новый (13.12.2026): HLT при IF=0 (проснуться некому).
+- Количество тестов `emu_diag`: 5 юнит.

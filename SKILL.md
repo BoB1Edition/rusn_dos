@@ -36,7 +36,15 @@
 
 - Трейт Peripheral: port_read/write, mem_read/write, tick
 - Трейт Display: update, poll_keys, pump_events (поддержание окна при suspend)
-- Интеграция с Motherboard: регистрация портов, MMIO, вызов tick()
+- Интеграция с Motherboard: регистрация портов, MMIO
+- **Время-ориентированные устройства (PIT/PIC/видео)** — НЕ тактируются через
+  `tick()`, а получают время из `Machine::add_cycles(n)`: Motherboard конвертирует
+  такты CPU в тики (1.193182 МГц) и зовёт `pit.advance(ticks)`, фронт IRQ0 →
+  `pic.trigger_irq(0)`; video-retrace двигается через `video.advance_cycles(n, hz)`.
+  Новый периферийный модуль, зависящий от времени, должен тактироваться так же
+  (P4: без host-времени внутри модели).
+- Примеры тестов моделей: `crate/bus/src/peripherals/pit.rs` (9), `pic.rs` (11),
+  `motherboard.rs` (3) — чистая логика без хост-таймеров.
 
 ### 5. Добавление новой эмулируемой системы
 
@@ -52,9 +60,14 @@
 - `--no-log` для отключения трассировки
 - `-w C:\\<dir>` для установки DOS-рабочей директории (в test.sh используется для biing/XCOM/TASM); явный диск (`-w d:\`) переключает ТЕКУЩИЙ диск (Б272)
 - `-c <FILE>` для конфига (TOML/JSON по содержимому; явный отсутствующий/битый конфиг — фатальная ошибка, см. ERRORS.md Б102/Q143=B и docs/config.md)
-- `--max-call-depth N` для проверки рекурсивных .BAT (короткого флага нет; `-d` из старых заметок не существует)
+- `--mount X=PATH[,ro|rw]` — добавить/перезаписать диск из CLI (`R=` = разрешение резервной буквы)
+- `--max-call-depth N` для проверки рекурсивных .BAT (короткого флага нет)
+- `--log-format <default|fixed|dosbox|json>` / `--stop-format <text|json>` — оверрайд
+  форматов трассы и отчёта об остановке
 - Фатальная остановка — единый `StopReport` (текст/JSON) из `emu_diag`; снапшот регистров/префиксов/ModRM/FPU/порта/DOS
 - Трассировка форматов: `TraceFormat::{Default,Fixed,DosBox(стub),Json(стub)}` — DosBox/Json пока fallback на Default (`is_stub()`)
+- Время: бюджет кадра в тактах (`cpu_hz/fps`); детерминированный режим `[time]
+  deterministic/base_date` — для воспроизводимых сессий; `RDTSC` = счётчик машины
 - `/review` в коде: x87-останов (`StopKind::FpuEsc`) и `log::error` unmasked FPU-исключения — не «молчаливые» заглушки, а точки диагностики
 
 ### 7. Документирование/Документация
@@ -77,8 +90,15 @@
   (`path`/`PATH`) разрешаются детерминированно с `log::warn` (Б271, Q144=A).
 - `-w/--workdir` вида `d:\` или `d:\dir` должен переключать ТЕКУЩИЙ диск (Б272): после
   `set_current_directory` обязательно `set_current_drive`.
-- Тесты: `cargo test -p emu_config` (11 юнит: load.rs 8 + environment 3); регрессии конфига —
-  в `src/app.rs` (Q143/Б102/Б99/Б272).
+- Все секции — `deny_unknown_fields` (Q164: опечатки фатальны) + `validate()` на значениях;
+  новые секции добавлять с валидацией и юнит-тестом (`empty_section_equals_default`).
+- `[time]` — `deterministic` (default true), `fps` (≥1), `base_date` "YYYY-MM-DD" (1980..2107).
+- `[interrupts]` — `pic_master_base`/`pic_slave_base` фиксированы (08h/70h, Q210=A),
+  не «настраиваются», а проверяются `InterruptsConfig::validate()`.
+- `[filesystem]` — `tz_offset_minutes` в ±1440; используется датами файлов и 2Ah/2Ch.
+- CLI-оверрайды конфига: `--log-format`, `--stop-format`, `--max-call-depth`, `--mount`
+  (через `apply_cli_overrides` в `src/main.rs`).
+- Тесты: `cargo test -p emu_config` (28 юнит); регрессии конфига — в `src/app.rs` (35 тестов bin).
 
 ## Типичные задачи
 
@@ -176,10 +196,11 @@
 
 ```bash
 cargo build                               # Сборка
-cargo clippy                              # Линтер
-cargo test --workspace                    # Все тесты (x86 199 юнит + 56 инт, dos 12 юнит + 36 инт, emu_config 11, emu_diag 5, bin 6)
+cargo clippy                              # Линтер (есть warnings — ERRORS.md #23-#27, #47-#50)
+cargo test --workspace                    # Все тесты (451 passed / 0 failed; +5 ignored в x86)
 cargo test -p x86                         # Тесты CPU (обвязка tests/common/mod.rs, RUST_MIN_STACK не нужен)
-cargo test -p dos                         # Тесты DOS (loader/path/find/lfn/int21/open_search)
+cargo test -p dos                         # Тесты DOS (loader/path/find/lfn/int21/open_search/fs_config)
+cargo test -p bus                         # PIC/PIT/Motherboard юнит-тесты
 cargo test -p emu_config                  # Тесты загрузки конфига (TOML/JSON, environment)
 cargo run Run test/test2 --graphics       # Запуск DOS-программы
 cargo run Run test/build.bat --graphics   # Запуск BAT-файла

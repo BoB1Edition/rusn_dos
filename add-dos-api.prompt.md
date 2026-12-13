@@ -12,6 +12,9 @@
 6. При необходимости: установить IVT запись в `ivt.rs`
 7. Для работы с путями/именами — использовать `filesystem/path.rs` (`split`/`walk`/`walk_alias`/`LastComponent`)
    и `filesystem/attr.rs` (8.3-алиасы, DOS-атрибуты), НЕ писать ручные case-insensitive циклы
+8. Для даты/времени (2Ah/2Ch/57h/даты файлов) — ТОЛЬКО через `crate::calendar`
+   (`dos_datetime_from_unix`, `parse_date`, TZ-сдвиг); НЕ дублировать расчёт эпохи
+9. Гостовое время брать через `sys.guest_clock()`/`guest_local_secs()` (P4, детерминизм)
 
 ## После реализации
 Обновить: `docs/dos-api.md`, `docs/filesystem.md` (если касается путей/имён/атрибутов), `README.md`

@@ -10,8 +10,63 @@
 
 ## Ключевые решения
 
+### R10. Время — производная от тактов CPU (P4), 13.12.2026
+Эмулятор не использует host-время внутри модели. `timing::instruction_cycles()` →
+`Machine::add_cycles(n)` → тики PIT (1.193182 МГц, накопление остатка `pit_acc`) →
+фронт IRQ0 → PIC → IVT. Гостовые часы = эпоха (`[time] base_date` или время хоста
+при создании `DosSystem`) + `cycles/hz` (детерминированный режим) или host-время при
+`deterministic=false`. Бюджет кадра — такты `cpu_hz/fps`, а не «N инструкций».
+Ожидание ввода — idle-HLT (за `step()` — `IDLE_CYCLES`), иначе PIT не выстрелит.
+Подробно — `docs/timing.md`. Хост-`Instant` допустим только в точке входа (эпоха).
+
+### R11. Пиши время-зависимую периферию через add_cycles, а не tick()
+PIT/PIC/VGA-читают время из `Motherboard::add_cycles`. `Peripheral::tick()/mem_read()/
+mem_write()` трейт-диспетчеризацией не вызываются (ERRORS.md #7). Для новой
+периодической периферии — считай шаг в тиках от тактов CPU.
+
+### R12. Календарь DOS — один модуль
+Все расчёты эпоха→дата/время — в `crate/dos/src/calendar.rs` (Hinnant, кламп
+1980..2107, `parse_date` — единственный владелец формата "YYYY-MM-DD"). Дата/время
+файлов (find.rs), INT 21h/2Ah/2Ch, TZ-сдвиг — только через него. НЕ писать свои
+циклы деления эпохи (поймали на дубле #6).
+
+## Хронология
+
+### 2026-12-10/13 — Время: такты, PIT 8254, PIC 8259A, гостовые часы, календарь (aibranch)
+
+- **Коммиты:** c9f4929 «update» (схема конфига, `model.rs`, `fs_config_test`),
+  5b8dcdd «pre timer» (REP-переработка `str_ops.rs`, CLI-перестройка `main.rs`),
+  92f19d1 «время» (тайминг/PIT/PIC/календарь).
+- **Такты/тайминг:** `x86/src/timing.rs` (T0.1.1, база 4 + префиксы), `model.rs`
+  (`cpu_hz_nz`, NonZeroU32, Q188=B), `Machine::{cycles,add_cycles}`,
+  `Motherboard::{cpu_hz,pit_acc}`, u64-конверсия без `__udivti3` (Б296),
+  видео-retrace от тактов (Б298).
+- **PIT 8254 (T0.1.3):** каналы 0–2, режимы 0–5 (6≡2, 7≡3), RW, latch,
+  reload=0→65536, O(1) `advance()`, состояние после POST, `out()` для спикера.
+  Удалены wall-clock и оба `tick()` (Б41).
+- **PIC 8259A ×2 (T0.2.1):** каскад на IRQ2, ICW/OCW1-3, EOI, rotate, poll,
+  spurious IRQ7, `pending_vector()`≡`acknowledge()`, базы фиксированы 08h/70h
+  (Q209/Q210=A). `get_next_interrupt()` (мёртвый) удалён (закрыт ERRORS #4).
+- **IRQ0:** фронт канала 0 → `pic.trigger_irq(0)` → арбитраж в `DosSystem::step()`
+  → `raise_interrupt(08h)`; прямой INT 08h от таймера больше нет (Q194=A).
+- **Гостовые часы/календарь:** `DosSystem::guest_clock()/guest_local_secs()`,
+  `TimeConfig` (deterministic/fps/base_date), `calendar.rs` (Hinnant, кламп,
+  `parse_date`), INT 21h/2Ah/2Ch и даты файлов переведены на общий тракт (Q198/Q200,
+  закрыт ERRORS #6). INT 1Ah — BDA-тики (read/set, Q197=A), RDTSC = счётчик (Б14).
+- **step_frame/HLT:** бюджет кадра в тактах (T0.1.5), idle-HLT (T0.2.4),
+  `cli;hlt` → `StopKind::HaltedIfClear`, `is_stopped()` (ребёнок в idle жив).
+- **Прочее:** `run_window()` реализован (#5), `--mount` работает (#20),
+  CLI-оверрайды (`--log-format`/`--stop-format`/`--max-call-depth`/`--mount`),
+  `deny_unknown_fields` + валидация схемы (кампания конфига c9f4929),
+  REP-переработка строчных инструкций, `fs_config_test` (3).
+- **Тесты:** 451 passed / 0 failed (+5 ignored). Новое: `bus` 27 юнит (было 0),
+  `cycles_test.rs` (5), `calendar.rs` (7), system.rs-юнит (13, тайминг/IRQ0/Б309).
+- **Документация:** `docs/timing.md`, `docs/testing.md` — новые; остальные синхронно.
+
 ### R1. Деления на альфа/бета через файлы ALFA.md / BETA.md / PREALFA.md
 Весь код в бете. Перевод в альфу — только по плану через файлы `*.prealfa.md` / `*.alfa.md` (модуль или крейт) + обновление трёх статусных файлов. Из альфы в бету можно без изменения кода. Крейт в альфе не может зависеть от крейта в бете.
+
+### 2026-11-26/28 — LFN: 8.3-алиасы, атрибуты, единый резолвер пути, FindFirst (aibranch)
 
 ### R2. Отсутствие god object и длинных файлов
 Файлы >300-400 строк делим на подкаталоги по логике (`x86/instructions/alu/`, `dos/interrupts/dos/`, `bus/peripherals/video/`). Дублирование убираем макросами. Сделано (03.11.2026, 043e81c): `bat/runner/` разбит на подкаталог (`exec.rs`, `commands.rs`, `resolve.rs`, `flow.rs`, `types.rs`, `util.rs`), из `dos/system.rs` вынесен `process.rs` (`ProcessManager`, `ParentSnapshot`), `loader/` разбит на `com_loader`/`exe_loader`/`exe_header`/`psp`, `filesystem/` на `types`/`path`/`device`/`find`/`search`.
@@ -110,7 +165,18 @@
 - **BAT display borrow** — дисплей в `runner.rs` передаётся по значению `Option<&mut dyn Display>` через всю цепочку; заимствование окна живёт только на время вызова (`child_loop`), чтобы BorrowChecker не растягивал borrow на итерации.
 - **`--no-stdin-keys` + интерактивная программа** — `NO_STDIN_KEYS_ERR` в `stdin_bridge.rs`; в BAT-ветке своя константа `NO_STDIN_MSG` (дублирование, ждёт унификации).
 - **`tty_write`** — индекс `cursor_row * 80 + cursor_col` без bounds-check в `bios.rs` (ERRORS.md #3); писать в CRTC напрямую может увести за буфер.
-- **`file_ops.rs` / `misc.rs`** — отдельные копии перевода epoch→дата; правки дат делать в обеих (или выносить в `datetime.rs`).
+- **`file_ops.rs` / `misc.rs` / find.rs** — перевод epoch→дата/время ТОЛЬКО через `calendar.rs`;
+  старые копии удалены 13.12.2026 (закрыт ERRORS #6). Не заводить новые циклы деления эпохи.
+- **Время** — CPU добавляет такты через `timing::instruction_cycles()` в `step()` ДО
+  `prefixes.clear()` (префиксы ещё живы). PIT/PIC/видео читают время только через
+  `add_cycles`. Такты PIT→`pit_acc` конвертируются на каждом `add_cycles`: не двигать
+  счётчики иначе (рассинхрон IRQ0/retrace).
+- **Парковка (suspended)** — idle-HLT: время идёт, guest-код НЕ исполняется; нативный
+  INT 08h обновляет BDA и шлёт EOI, но цепочка на пользовательский INT 1Ch откладывается
+  (иначе far call в шим INT 16h — вернуться некуда, Б309). Ненаative IRQ остаются в IRR PIC.
+- **`cli;hlt`** — фатальный стоп `HaltedIfClear`, а НЕ idle: HLT при IF=0 проснуться некому.
+- **RDTSC** — отдаёт счётчик машины (Б14): для тестов не «нулевой» детерминизм, а
+  «растёт с тактами».
 - **Диск C:** — хардкод во многих местах (`get_current_drive`, `get_current_directory` при DL=0). При введении других дисков искать все такие места.
 - **8.3-алиасы** — генерируются при первом листинге; открытие по алиасу возможно только ПОСЛЕ
   листинга каталога (иначе алиаса нет в sidecar). Не рассчитывать на алиасы «вслепую» в новых

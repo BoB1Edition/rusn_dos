@@ -8,9 +8,12 @@
 
 ## INT 08h — PIT Timer (IRQ0)
 
-- `[x]` Инкремент счётчика времени (BDA 0x046C).
-- `[x]` Цепочка на INT 1Ch, если установлен пользовательский вектор.
-- `[x]` EOI (0x20 в порт 0x20).
+- `[x]` Инкремент счётчика времени (BDA 0x046C), midnight-флаг 0x0470.
+- `[x]` Цепочка на INT 1Ch, если установлен пользовательский вектор (не во время
+  парковки в ожидании клавиши — Б309).
+- `[x]` EOI мастера (0x20 в порт 0x20).
+- IRQ0 приходит по тракту такты → PIT 8254 (канал 0) → PIC → арбитраж → INT 08h
+  (см. docs/timing.md).
 
 ## INT 09h — Keyboard (IRQ1)
 
@@ -64,12 +67,13 @@
 
 | AH | Функция | Статус |
 |----|---------|--------|
-| 00h | Read system clock | `[x]` (18.2 Hz ticks от UNIX epoch) |
-| 01h | Set system clock | `[~]` (игнорируется) |
+| 00h | Read system clock | `[x]` (BDA 0x046C: тики 18.2 Гц, CX:DX; AL = midnight-флаг 0x0470, сбрасывается чтением; Q197=A) |
+| 01h | Set system clock | `[x]` (пишет CX:DX в BDA 0x046C, сброс midnight-флага) |
 
 ## INT 1Ch — User Timer Tick
 
-`[~]` Вызывается из INT 08h, если установлен пользовательский вектор.
+`[~]` Вызывается из INT 08h, если установлен пользовательский вектор (IVT[1Ch] ≠ 0xF000) —
+кроме периода парковки в ожидании клавиши (Б309, см. docs/timing.md).
 
 ## INT 20h — Program Terminate
 
@@ -91,8 +95,8 @@
 | 1Ah | Set DTA | `[x]` | segment:offset |
 | 25h | Set interrupt vector | `[x]` | пишет в IVT |
 | 29h | Parse filename (FCB) | `[x]` | полный разбор диска/имени/расширения, флаги AL, `*`→`?`, SI → первый неразобранный символ (28.11.2026) |
-| 2Ah | Get system date | `[x]` | epoch → (year, month, day) |
-| 2Ch | Get system time | `[x]` | |
+| 2Ah | Get system date | `[x]` | guest-часы → `calendar` (кламп 1980..2107, TZ) |
+| 2Ch | Get system time | `[x]` | guest-часы → `calendar` (сотые доли от тактов в детерминированном режиме) |
 | 30h | Get DOS version | `[x]` | returns 6.22 |
 | 33h | Break check / boot drive / DOS version | `[x]` | AL=00 get, 01 set, 02 swap, 05 boot drive (C:), 06 версия DOS 6.22 |
 | 35h | Get interrupt vector | `[x]` | читает из IVT |

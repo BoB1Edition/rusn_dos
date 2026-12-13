@@ -65,8 +65,10 @@ INT 21h AH=4Eh/4Fh. Модель соответствует DOS + оптимиз
 - Атрибуты: запись включается, если `(entry.attr | search_attr)` включает обязательные биты;
   hidden входит в `*.*` только если attr содержит 0x02.
 - Имя в DTA — **8.3-алиас** (`FoundFile.name_83`, например `LONGFI~1.TXT`), а не длинное хост-имя.
-- DOS-дата/время: `system_time_to_dos_datetime[_tz]()` (epoch → битовые поля DATE/TIME),
-  сдвиг TZ — `set_tz_offset_minutes()`.
+- DOS-дата/время: `system_time_to_dos_datetime[_tz]()` — обёртка над единым
+  `calendar::dos_datetime_from_unix` (кламп 1980..2107, TZ-сдвиг `tz_offset_minutes`).
+- Политики ФС применяются из конфига: `FileSystem::apply_config(&FilesystemConfig)`
+  (open_search / append_path / tz_offset_minutes / attr_store) — тест `fs_config_test.rs`.
 
 ## 8.3-алиасы (LFN, `attr.rs`)
 
@@ -123,10 +125,11 @@ LFN-диспетчер (AH=71h) поверх этого слоя — TODO: фа�
 
 ## Тесты
 
-- Юнит: `attr.rs` (4), `find.rs` (2), `device.rs` (3), `loader/exe_header` — вместе с DOS-модулями,
-  итого 12 юнит на крейт.
-- Интеграционные (`crate/dos/tests/`, итого 36): `path_test.rs` (7) — резолвер путей; `find_test.rs` (5) —
-  шаблоны/атрибуты; `lfn_test.rs` (7) — алиасы/персистентность/невидимость sidecar;
-  `open_search_test.rs` (8) — открытие «голых» имён и поиск по search-каталогам (ASM: создание в CWD);
-  `int21_file_test.rs` (2), `int21_find_test.rs` (1); `loader_test.rs` (6).
+- Юнит: `attr.rs` (4), `find.rs` (2), `device.rs` (3), `calendar.rs` (7), `loader/exe_header` —
+  вместе с DOS-модулями, итого **33 юнит** на крейт.
+- Интеграционные (`crate/dos/tests/`, итого **42**): `path_test.rs` (7) — резолвер путей;
+  `find_test.rs` (5) — шаблоны/атрибуты; `lfn_test.rs` (7) — алиасы/персистентность/невидимость
+  sidecar; `open_search_test.rs` (9) — открытие «голых» имён и поиск по search-каталогам;
+  `fs_config_test.rs` (3) — `apply_config` (open_search/append/tz/attr_store);
+  `int21_file_test.rs` (2), `int21_find_test.rs` (1); `loader_test.rs` (8).
 - DOS-зонды: `test/probe_dta.asm`, `test/probedt2.asm` (сверка 8.3-алиасов с DOSBox-X `PROBE2.OUT`).

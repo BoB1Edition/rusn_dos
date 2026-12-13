@@ -14,11 +14,13 @@
 5. Инициализировать в `Motherboard::new()`
 6. Пробросить порты в `in_port()` / `out_port()`
 7. Для визуальных устройств, поддерживающих окно: `pump_events()` в `Display` trait (обновление кадра во время suspend)
-8. Вызывать `tick()` в `DosSystem::step_frame()` если нужно
+8. Для **время-зависимой** периферии: шаг в `Motherboard::add_cycles()` (такты CPU → тики устройства,
+   НЕ host-таймеры и НЕ `Peripheral::tick`); примеры — PIT (`advance`), video (`advance_cycles`), см. `docs/timing.md`. Опрос с клавиатурой/дисплеем — в `DosSystem::step_frame()`.
 
-> Примечание: на текущий момент `Peripheral::tick()/mem_read()/mem_write()` не диспетчеризуются
+> Примечание: `Peripheral::tick()/mem_read()/mem_write()` не диспетчеризуются
 > Motherboard автоматически (порты вызываются напрямую) — см. ERRORS.md #7. Не блокируйтесь на
 > «чистой» трейт-диспетчеризации до её реализации.
+> Тесты на модель пиши как юнит в `crate/bus/src/` (чистые функции/структуры, без host-времени).
 
 ## Проверка
 ```bash

@@ -16,7 +16,10 @@ pub trait Peripheral {
 
 The `Display` trait (in `crate/bus/src/display.rs`) has an optional `pump_events()` method — override it to re-display the last frame during keyboard-wait suspend (used by `EmuWindow` to keep the window alive).
 
-> **Замечание**: на текущий момент `Peripheral::tick()`, `mem_read()`, `mem_write()` не вызываются Motherboard (порты диспетчеризуются напрямую) — см. ERRORS.md #7.
+> **Замечание**: на текущий момент `Peripheral::tick()`, `mem_read()`, `mem_write()` не вызываются
+> Motherboard автоматически (порты диспетчеризуются напрямую) — см. ERRORS.md #7.
+> Время-зависимые устройства (PIT/PIC/video) тактируются через `Machine::add_cycles()`
+> (такты CPU → тики → `advance`), НЕ через `tick()` — см. `docs/timing.md`.
 
 ### Steps
 
@@ -26,7 +29,7 @@ The `Display` trait (in `crate/bus/src/display.rs`) has an optional `pump_events
 4. **Initialize** in `Motherboard::new()`
 5. **Route I/O ports** in `Motherboard::in_port()` / `Motherboard::out_port()`
 6. **Route MMIO** in `Motherboard::read_mem_u8()` / `write_mem_u8()` if needed
-7. **Call `tick()`** from the main loop (`DosSystem::step_frame`) if the peripheral needs periodic updates
+7. **Time-driven devices**: add a step in `Motherboard::add_cycles()` (convert CPU cycles to device ticks; no host timers) — like PIT/PIC/video. For display-driven poll (keyboard), wire into `DosSystem::step_frame()` instead.
 
 ### Example: Peripheral with Port I/O
 

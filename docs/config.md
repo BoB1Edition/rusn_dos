@@ -69,18 +69,32 @@ None       => match emu_config::load::read_if_exists::<Self>("config.toml")? {
 
 | Поле | Тип | Назначение |
 |------|-----|------------|
+| `config_version` | u32 | версия схемы (2); иная — ошибка (Q163) |
 | `title` | String | заголовок окна |
-| `resolution` | Resolution | размер окна хоста (default 320×240) |
-| `machine` | MachineConfig | `a20_enable`, `ems`, `dpmi`, `disable_change_flags` |
-| `video` | VideoConfig | `type`, `available_types` |
+| `cpu` | CpuConfig | `model` (имена из `CpuModel`, напр. `i486dx2`), `fpu` |
+| `machine` | MachineConfig | `memory_kb`, `a20_enable`, `ems`, `xms`, `umb`, `dpmi`, `disable_change_flags` |
+| `video` | VideoConfig | `type`, `available_types`, `width`/`height` (размер ИГРОВОГО окна, Q162=A), `scale`, `fullscreen`, `keep_aspect`, `vbe` |
 | `sound` | SoundConfig | `type`, `available_types` |
-| `drivers` | Vec\<DriverConfig\> | `[[drivers]]` — буква → host-каталог |
-| `environment` | EnvironmentConfig | переменные окружения DOS |
-| `cpu` | CpuConfig | `name`, `type`, `features` (задел) |
+| `filesystem` | FilesystemConfig | `open_search` (none/append), `append_path`, `time_source` (host/fixed), `tz_offset_minutes` (±1440), `attr_store` (auto/off) |
+| `shell` | ShellConfig | `exe_search` (cwd/path — без program_dir, Q138=A) |
+| `time` | TimeConfig | `deterministic` (default true), `fps` (≥1), `base_date` (YYYY-MM-DD 1980..2107) |
+| `providers` | ProvidersConfig | `shell/xms/ems/dpmi/mouse` (auto) |
+| `interrupts` | InterruptsConfig | `locked_vectors`; `pic_master_base`/`pic_slave_base` — ФИКСИРОВАНЫ 08h/70h (Q210=A), иначе ошибка |
+| `ports` | PortsConfig | `absent`, `planned` |
+| `run` | RunConfig | `program`, `startdir`, `workdir`, `args`, `max_call_depth` (1..=255) |
+| `toolchain` | ToolchainConfig | `tasm_dir`, `dosbox_x` (для зондов) |
+| `log` | LogConfig | `level`, `trace_opcodes`, `trace_dir`, `log_format`, `stop_report` |
+| `gui` | GuiConfig | `show_stop_panel` (без размера окна — Q162=A) |
+| `drivers` | Vec\<DriverConfig\> | `[[drivers]]` — буква → host-каталог (`read_only`, `mount_system` для R:) |
+| `environment` | EnvironmentConfig | переменные окружения DOS (PATH/COMSPEC/PROMPT…); ключи нормализуются |
 
-Все поля имеют `#[serde(default)]` — пропущенный ключ не ломает загрузку (в отличие от битого
-значения). Неизвестные ключи (кроме `environment`) игнорируются — строгая валидация схемы
-планируется отдельно (TODO.md 9.5).
+Все структуры-секции имеют `#[serde(default, deny_unknown_fields)]`:
+пропущенная секция берётся из `Default` (тест `empty_section_equals_default`),
+а **неизвестный ключ — фатальная ошибка** (Q164: `widht`, `memorykb`, `readonly` и т.п.
+отвергаются). Значения дополнительно проверяются `validate()`: словари
+(`open_search`, `attr_store`, `time_source`, `exe_search`, `level`, форматы),
+числовые guard'ы (width/height/scale/fps≥1, max_call_depth 1..=255, tz ±1440),
+базы PIC. Часть секций пока без `validate()` (machine/sound/providers/ports/gui) — расширяется.
 
 ## EnvironmentConfig: нормализация ключей (Б269, Б271, Q144=A)
 
@@ -103,9 +117,39 @@ read_only = false
 
 - `letter` регистронезависима, нормализуется в верхний регистр.
 - Диск C: должен присутствовать (многие программы его ожидают).
+- Резервная буква **R:** монтируется только с `mount_system = true` (или из CLI
+  `--mount R=...` — явное разрешение); иначе объявленный R: игнорируется с `log::info`.
+- `--mount X=PATH[,ro|rw]` (CLI) — добавить/перезаписать диск через
+  `App::upsert_mount()` (`ro` → read_only, `rw`/без суффикса → read_write).
 - Пример дефолтного `config.toml` монтирует C: (`./app`), Z: (`/tmp/mgk/`, read_only) и D:
   (`./test2` — рабочая площадка LFN-зондов).
-- `--mount` объявлен в CLI, но не обрабатывается (ERRORS.md #20).
+- Авто-монтирование: если программа лежит вне смонтированных дисков, в каталог программы
+  автоматически монтируется read-only диск (сначала C:, если свободен, иначе R:).
+
+## Секция `[time]`
+
+```toml
+[time]
+deterministic = true   # время = эпоха + такты/hz; false — host-время (SystemTime::now)
+fps = 60               # бюджет кадра в тактах: frame_cycles = cpu_hz / fps
+base_date = "1994-01-01"  # опц.: стартовая эпоха, YYYY-MM-DD в 1980..2107
+```
+
+`base_date` валидируется через `dos::calendar::parse_date` (один владелец формата).
+Подробнее о тракте времени — `docs/timing.md`.
+
+## CLI-флаги, связанные с конфигом
+
+```text
+-c, --config <FILE>   путь к конфигу (TOML/JSON); опционален
+    --max-call-depth <N>  лимит вложенности BAT (1..=255, default 20) — оверрайд конфига
+    --no-log / --graphics / --no-stdin-keys / --mount X=PATH[,ro|rw]
+    --log-format <FMT> / --stop-format <FMT>   — оверрайд [log]
+```
+
+Политика: CLI переопределяет конфиг в ОДНУ сторону — `apply_cli_overrides()`
+в `main.rs` сверху десериализованного `App` (log-форматы, глубину, диски).
+Ошибки парсинга/валидации — фатальные (exit code 1).
 
 ## Рабочая директория и текущий диск (`-w`, Б272)
 
@@ -116,27 +160,16 @@ read_only = false
 - Прочее (host-путь, `./`) — «неявный» workdir: меняется CWD на диске программы, диск не трогается.
 - Поведение покрыто тестом `workdir_switches_current_drive` (`src/app.rs`).
 
-## CLI-флаги, связанные с конфигом
-
-```text
--c, --config <FILE>   путь к конфигу (TOML/JSON); опционален
-    --max-call-depth <N>  лимит вложенности BAT (1..=255, default 20) — не из конфига
-    --no-log / --graphics / --no-stdin-keys / --mount
-```
-
-Политика: CLI переопределяет конфиг только в одном направлении — клиентская часть («где взять
-конфиг») решается в `main.rs`, содержимое десериализуется в `App`. Валидация
-`--max-call-depth` (0 или >255 → ошибка) живёт в `run_main()`.
-
 ## Тесты
 
-- `crate/emu_config/src/load.rs` — 8 юнит: детект формата, оба формата → тот же тип,
+- `crate/emu_config` — **28 юнит**: `load.rs` (детект формата, оба формата → тот же тип,
   битый TOML/JSON — типизованные ошибки, отсутствие файла — `is_not_found`,
-  `read_if_exists` → `None`, чтение JSON-файла.
-- `crate/emu_config/src/lib.rs` — 3 юнит: case-insensitive ключи (Б269), плоская сериализация,
-  детерминизм коллизий (Б271, Q144=A).
-- `src/app.rs` — 4 юнит: отсутствующий явный конфиг фатален (Q143=B), битый фатален (Б102),
-  JSON принимается (Б99), `-w d:\` переключает диск (Б272).
+  `read_if_exists` → `None`, чтение JSON-файла), `lib.rs` (дефолты секций,
+  `deny_unknown_fields`, словари, числовые guard'ы, environment-ключи Б269/Б271,
+  базы PIC Q210).
+- `src/app.rs` + `src/main.rs` (бинарник) — **35 тестов**: конфиг (Q143=B/Б102/Б99/Б272,
+  версия, неизвестные секции, валидация словарей/форматов), монтирования дисков
+  (auto C:/R:, upsert_mount), CLI-оверрайды, `host_exit_code`.
 
 ```bash
 cargo test -p emu_config

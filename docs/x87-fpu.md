@@ -89,7 +89,7 @@ crate/x86/src/fpu/
 |------------|--------|
 | FSIN/FCOS/FSINCOS/FPTAN/FPATAN/F2XM1/FYL2X/FYL2XP1, FXTRACT | ❌ не реализованы (`StopKind::FpuEsc`) |
 | FCOMI/FUCOMI/FCOMIP/FUCOMIP с EFLAGS | ⚠ частично |
-| #NM как IRQ-исключение (вместо halt) | ❌ ERROR.md #41 |
+| #NM как IRQ-исключение (вместо halt) | ❌ ERRORS.md #41 |
 | Синхронные исключения (WAIT-эмуляция) | ❌ WAIT — no-op |
 
 ## Тесты

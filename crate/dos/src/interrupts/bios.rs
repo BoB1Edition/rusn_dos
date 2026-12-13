@@ -379,7 +379,13 @@ pub fn handle_int08(sys: &mut DosSystem) {
     let ivt_addr = (vector_1c as u32) * 4;
     let handler_ip = sys.machine.read_mem_u16(ivt_addr);
     let handler_cs = sys.machine.read_mem_u16(ivt_addr + 2);
-    if handler_cs != 0xF000 && (handler_ip != 0 || handler_cs != 0) {
+    // Б309: при парковке в шиме INT 16h выполняем ТОЛЬКО нативные векторы.
+    // Цепочка 1Ch — это far call в guest-код: ему некуда вернуться, пока
+    // suspended не снят, поэтому пользовательский обработчик откладывается
+    // на следующий тик (после resume() цепочку выстроит сам гость).
+    if handler_cs != 0xF000 && (handler_ip != 0 || handler_cs != 0)
+        && sys.suspended.is_none()
+    {
         sys.raise_interrupt(vector_1c);
     }
     sys.machine.out_port(0x20, 0x20);

@@ -15,6 +15,9 @@
    - ModRM register и memory режимы
 4. Сверить результат через `assert_eq!` (можно после `run()` до halt)
 5. `RUST_MIN_STACK` НЕ нужен (Motherboard 1MB через `common/mod.rs`)
+6. Для тайминга — отдельный файл `cycles_test.rs`: `mb.cycles()` растёт, детерминизм
+   (одинаковый код → одинаковые такты), REP-цена пропорциональна итерациям, RDTSC = счётчик.
+   Никаких host-таймеров (P4).
 
 ### Юнит-тесты (внутри модулей `crate/x86/src/...`)
 - `#[cfg(test)]` прямо в файле: `X86Cpu::new()` + `Motherboard::new(size)` (или 1MB), вызов функции

@@ -4,6 +4,101 @@ All notable changes to this project are documented here.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [2026-12-13] — Время: PIT 8254 и PIC 8259A (полные), такты CPU, гостовые часы, единый календарь (aibranch)
+
+> Финальный коммит периода дек. 2026 — 92f19d1 «время». Перед ним: 5b8dcdd
+> «pre timer» (REP/строки, CLI-перестройка), c9f4929 «update» (схема конфига,
+> `model.rs`, `fs_config_test`).
+
+### Added
+
+- **Счётчик тактов машины** — `Motherboard` теперь несёт `cycles: u64` и
+  `cpu_hz: NonZeroU32`; `Machine` получил обязательные `cycles()`/`add_cycles()`.
+  `add_cycles()` переводит такты в тики PIT (1.193182 МГц) и двигает видео-retrace
+  (порт 0x3DA от тактов, а не от wall-clock — Б298). u64-путь конверсии без
+  `__udivti3` (Б296), граница путей покрыта тестом.
+- **Стоимость инструкции** — `crate/x86/src/timing.rs` (T0.1.1): база 4 такта +
+  префиксы (66/67/seg/REP/LOCK); `RDTSC (0F 31)` теперь возвращает накопленный
+  счётчик машины (Б14), а не ноль. Тесты `crate/x86/tests/cycles_test.rs` (5).
+- **PIT 8254, полный** (`crate/bus/src/peripherals/pit.rs`, T0.1.3) — каналы
+  0–2, режимы 0–5 (mode 6≡2, 7≡3), RW=1/2/3, reload=0 → 65536, latch-команда,
+  чтение LSB→MSB, BCD-флаг (счёт двоичный), состояние ПОСЛЕ POST
+  (канал 0: mode 3, период 65536), `advance(ticks)` O(1) с фронтами OUT.
+  Старый wall-clock-«заглушка» и двойной `tick()` удалены (Б41).
+- **PIC 8259A ×2, каскад** (`crate/bus/src/peripherals/pic.rs`, T0.2.1) — ICW1–4,
+  OCW1–3 (EOI specific/nonspecific, rotate, poll, read ISR/IRR, SMM),
+  приоритеты, каскадирование со слайдом (spurious IRQ7 при замаскированном
+  slave), `pending_vector()` ≡ `acknowledge()`. Базы фиксированы 08h/70h (Q210=A),
+  конфиг-поля `pic_master_base`/`pic_slave_base` валидируются
+  (`InterruptsConfig::validate`).
+- **IRQ0 через PIC** — фронт канала 0 PIT → `pic.trigger_irq(0)` → арбитраж в
+  `step()` → `raise_interrupt(08h)`; прямой доставки INT 08h нет (Q194=A).
+- **Бюджет кадра в тактах** (T0.1.5) — `step_frame()` исполняет `cpu_hz/fps`
+  тактов вместо «50 000 инструкций»; `fps=0` вручную не делит на ноль.
+- **Idle-HLT** (T0.2.4) — HLT при IF=1 не выбирает инструкции, но продвигает
+  время (`IDLE_CYCLES`), иначе PIT не выстрелит; `cli;hlt` — фатальный стоп
+  (`StopKind::HaltedIfClear`); ребёнок в idle ещё жив (`is_stopped()` ≠ `halted`).
+- **Гостовые часы** (T0.1.4) — `DosSystem::guest_clock()`: детерминированный
+  режим (`base_date`/эпоха + `cycles/hz`) или хост-время (`time.deterministic`);
+  INT 21h/2Ah/2Ch переведены на них (Q198=A, Q200=A).
+- **Единый календарь** — `crate/dos/src/calendar.rs` (Q200=A): Hinnant
+  (пролептический григорианский), `dos_date`/`dos_time`/`dos_datetime_from_unix`
+  с клампом 1980..2107, `parse_date("YYYY-MM-DD")` — один владелец формата
+  (используют `App::validate` и `base_date`). Дубли расчёта дат в find.rs/misc.rs
+  удалены (закрыта ERRORS.md #6).
+- **INT 1Ah стал настоящим часами** — AH=00h читает BDA-тики `0x046C` + midnight
+  `0x0470` (флаг сбрасывается чтением, Q197=A); AH=01h пишет в `0x046C`
+  (раньше игнорировалось).
+- **`[time] TimeConfig`** — `deterministic` (default true), `fps` (≥1),
+  `base_date` (YYYY-MM-DD, 1980..2107); валидация в `App::validate`.
+- **`[filesystem] tz_offset_minutes`** — диапазон ±1440 (guard), участвует в
+  2Ah/2Ch и датах файлов.
+- **`run_window()` реализован** — `Win` и запуск без подкоманды открывают окно
+  и крутят `pump_events()` (закрыта ERRORS.md #5).
+- **`--mount X=PATH[,ro|rw]` работает** — `App::upsert_mount()`: добавление/перезапись
+  диска, `R=` трактуется как разрешение зарезервированной буквы (закрыта #20).
+- **CLI-оверрайды** — `--log-format`, `--stop-format`, `--max-call-depth`.
+- **REP-переработка строковых инструкций** (5b8dcdd) — `str_ops.rs` переписан
+  (REP-счётчик по 0x67: CX/ECX, `restart_after_iteration()`, фазовые шаги
+  индексов), `string_test.rs` +118 строк.
+- **36 новых тестов в bin** — `src/app.rs`/`main.rs` теперь 35 тестов
+  (авто-монтирование C:/R:, upsert_mount, CLI-оверрайды, host_exit_code…).
+
+### Changed
+
+- `Motherboard::new(memory_size, cpu_hz)` — хз обязателен (`NonZeroU32`).
+- `DosSystem::new(machine, cpu, config, time, environment)` — появился `TimeConfig`;
+  `BatConfig` тоже несёт `time`/`fs`.
+- `step_frame()` переведён с «числа инструкций» на бюджет тактов; `tick_timer()`
+  удалён (IRQ0 теперь от PIT через PIC).
+- `InterruptsConfig` — `pic_master_base`/`pic_slave_base` валидируются на
+  фиксированные 08h/70h (Q210=A).
+- Явные тесты-количества: x86 212 юнит + 69 интеграционных (+5 ignored);
+  dos 33 юнит + 42 интеграционных (новый `fs_config_test` — 3); emu_config 28;
+  bus 27 (новые! PIC 11, PIT 9, motherboard 3); emu_diag 5; bin 35.
+
+### Fixed
+
+- Падающий тест `key_wait_does_not_chain_guest_1c` — цепочка INT 1Ch из нативного
+  INT 08h не должна делать far call в guest-код, пока гость припаркован в
+  ожидании клавиши (Б309; дежурный тик BDA/EOI продолжает работать).
+- `RDTSC` возвращал ноль (Б14) — теперь счётчик машины.
+- `INT 1Ah/01h` (set clock) игнорировался — теперь пишет BDA.
+- Дубли расчёта даты/високосного года в find.rs/misc.rs (ERRORS.md #6).
+- PIC: `get_next_interrupt()` был мёртв, таймер доставлял INT 08h напрямую
+  (ERRORS.md #4) — полноценная цепочка PIT→PIC→арбитраж.
+- Б309-семантика прописана для парковки: guest-обработчики не бегут в шиме,
+  ненативные IRQ остаются в IRR до resume().
+
+### Notes
+
+- Новый документ `docs/timing.md` — модель времени/тактов; `docs/testing.md` —
+  организация тестов.
+- Свежие юнит-тесты bus (PIC 11, PIT 9, Motherboard 3) — первый вклад `bus`
+  в покрытие (было 0).
+- `clippy --workspace` по-прежнему не чист (style-warnings + unused dependency
+  `bus` в 6 крейтах-заглушках) — см. ERRORS.md.
+
 ## [2026-11-30] — Конфигурация: свой загрузчик TOML/JSON вместо крейта `config`, работа с environment-ключами, `-w d:\` переключает диск (aibranch)
 
 ### Added

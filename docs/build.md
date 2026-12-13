@@ -28,8 +28,8 @@ cargo build -p bus
 ## Тестирование
 
 ```bash
-# Все тесты (x86 199 юнит + 56 инт, dos 12 юнит + 36 инт, emu_config 11, emu_diag 5, bin 6).
-# ВАЖНО: cargo test в корне запускает только бинарник rusn_dos (6 тестов);
+# Все тесты (451 passed / 0 failed; +5 ignored WRONG-BEHAVIOR в x86).
+# ВАЖНО: cargo test в корне запускает только бинарник rusn_dos;
 # для полного прогона workspace используйте --workspace.
 cargo test --workspace
 
@@ -91,7 +91,7 @@ Usage: rusn_dos [OPTIONS] <COMMAND>
 
 Commands:
   Run   Запуск DOS-программы
-  Win   Запуск в оконном режиме (заглушка, не реализована)
+  Win   Запуск в оконном режиме (пустой цикл событий; реализован)
 
 Options:
   -c, --config <FILE>        Путь к конфигу (TOML или JSON, формат по содержимому).
@@ -99,8 +99,10 @@ Options:
       --no-log               Отключить трассировку опкодов
       --graphics             Включить графическое окно
       --no-stdin-keys        Не читать stdin как клавиши (headless)
-      --mount <L=path[:ro]>  Монтирование диска (объявлено, не обрабатывается)
+      --mount <X=PATH[,ro|rw]>  Монтирование диска: добавить/перезаписать диск из CLI
       --max-call-depth <N>   Лимит глубины CALL в батчах [default: 20]
+      --log-format <FMT>     Формат трассы (default|fixed|dosbox|json)
+      --stop-format <FMT>    Формат отчёта об остановке (text|json)
 
 Run usage: rusn_dos Run <PROGRAM> [-s <DIR>] [-w <DIR>] [OPTIONS] [-- <args>...]
   -s, --startdir <DIR>   Поиск программы [default: ./]
@@ -111,8 +113,9 @@ Win usage: rusn_dos Win [-w <DIR>] [OPTIONS]
 ```
 
 Примечания:
-- `run_window()` (`Commands::Win` и запуск без подкоманды) — `todo!()` → паника. Реализация — отдельная задача (см. ERRORS.md #5).
-- `--mount` объявлен, но не используется (см. ERRORS.md #20).
+- `run_window()` (`Commands::Win` и запуск без подкоманды) — реализован (окно + pump_events).
+- `--mount X=PATH[,ro|rw]` обрабатывается через `App::upsert_mount()`; `R=` трактуется
+  как явное разрешение зарезервированной буквы R: (`mount_system`).
 - Конфиг: формат определяется содержимым — файл, начинающийся с `{`, разбирается как JSON,
   иначе как TOML (Б99). Явно указанный отсутствующий/битый `-c FILE` — фатальная ошибка (exit code 1,
   Q143=B, Б102). Подробности — `docs/config.md`.
@@ -120,6 +123,7 @@ Win usage: rusn_dos Win [-w <DIR>] [OPTIONS]
 Коды выхода (src/main.rs):
 - `0` — успешное завершение программы
 - `1` — ошибка эмулятора (CLI, конфиг, путей, валидации `--max-call-depth`)
+- `70` — фатальная остановка эмулятора (`emu_diag::EXIT_EMULATOR_STOP`)
 - `<код программы>` — код выхода DOS-программы (после `run_main()` вызывается `process::exit`)
 - `101` — паника Rust
 
@@ -129,13 +133,15 @@ Win usage: rusn_dos Win [-w <DIR>] [OPTIONS]
 JSON), см. `docs/config.md`. Ошибки разбора/отсутствия явно заданного файла — фатальны.
 
 ```toml
+config_version = 2
 title = "Biing!"          # Заголовок окна
 
-[resolution]
-width = 1024              # Ширина окна
-height = 768              # Высота окна
+[cpu]
+model = "i486dx2"         # частота модели задаёт бюджет кадра (cpu_hz/fps)
+fpu = true
 
 [machine]
+memory_kb = 15360
 a20_enable = false        # A20 gate (false = wrapping on)
 ems = false               # EMS 4.0 enable
 dpmi = false              # DPMI host enable
@@ -144,6 +150,23 @@ dpmi = false              # DPMI host enable
 [video]
 type = "vga"
 available_types = ["vga", "svga"]
+width = 1024              # Размер ИГРОВОГО окна (Q162=A)
+height = 768
+scale = 3
+
+[filesystem]
+open_search = "none"      # none|append — искать «голые» имена по PATH
+tz_offset_minutes = 0     # сдвиг TZ для DOS-дат/времени (±1440)
+attr_store = "auto"       # auto|off — sidecar fs_attr.toml
+
+[time]
+deterministic = true      # время = эпоха + такты/hz (иначе host-время)
+fps = 60                  # бюджет кадра
+#base_date = "1994-01-01" # стартовая эпоха (YYYY-MM-DD, 1980..2107)
+
+[interrupts]
+pic_master_base = 8       # фиксировано (08h); иное значение — ошибка валидации
+pic_slave_base = 112      # фиксировано (70h)
 
 [environment]
 PATH = "C:\\;C:\\TASM\\BIN"
@@ -210,12 +233,13 @@ read_only = false
 ## Документация (docs/)
 
 - [Архитектура](docs/architecture.md)
-- [x86 Instructions](docs/x86.md) · [x87 FPU](docs/x87-fpu.md)
+- [x86 Instructions](docs/x86.md) · [x87 FPU](docs/x87-fpu.md) · [Время и такты](docs/timing.md)
 - [Диагностика](docs/diagnostics.md)
 - [Трейты и шина](docs/bus.md)
 - [DOS API](docs/dos-api.md)
 - [Файловая система: пути, FindFirst, 8.3-алиасы, атрибуты](docs/filesystem.md)
 - [Конфигурация: форматы, ошибки, environment, диски, workdir](docs/config.md)
+- [Тестирование](docs/testing.md)
 - [Портирование](docs/porting.md)
 - Корневые: `AGENTS.md`, `CHANGELOG.md`, `DESIGN.md`, `ERRORS.md`, `GOALS.md`, `MEMORIES.md`, `README.md`, `SKILL.md`, `STATUS.md`, `TODO.md`, `ALFA/BETA/PREALFA.md`
 

@@ -8,10 +8,11 @@ rusn_dos спроектирован как **модульный мультиси
 2. **Модульность через трейты**: `Cpu`, `Machine`, `Peripheral`, `Display` — абстракции для замены компонентов
 3. **Zero-cost абстракции**: `NullTracer` оптимизируется компилятором, `#[inline(always)]` на критических путях
 4. **DOS как слой, а не ядро**: DOS обёртка (DosSystem) связывает CPU + шину + файловую систему, но не встроена в CPU
-5. **Неблокирующий ввод через re-dispatch**: При suspend сохраняется только вектор; при появлении клавиши прерывание re-dispatches, а не перематывает стек
+5. **Неблокирующий ввод через re-dispatch**: При suspend сохраняется только вектор; при появлении клавиши прерывание re-dispatches, а не перематывает стек. Ожидание — настоящий idle-HLT (время идёт, guest-код нет, Q219=B); ненативные IRQ при парковке откладываются (Б309)
 6. **Окружение DOS как конфигурация**: `EnvironmentConfig` (PATH/COMSPEC/PROMPT) живёт в `emu_config` и строится в PSP, а не хардкодится в загрузчике. Ключи нормализуются к верхнему регистру, `get()` регистронезависим, коллизии разрешаются детерминированно (Б269/Б271, Q144=A).
 7. **Единый отчёт об остановке**: фатальная остановка — `x86::stop::{build,finish,halt,halt_modrm}`, данные — `emu_diag::StopReport` (regs/prefixes/modrm/fpu/port/dos), формат — текст или JSON. Никакой ручной halt-логики на местах. Слои дополняют отчёт своими полями (x86 — регистры/FPU, dos — PSP/AH, bus — порт)
 8. **Лист-крейт диагностики**: `emu_diag` не знает про CPU/шину/DOS — только сериализуемые структуры и форматы; используется и x86, и dos, и будущими системами
+9. **Время — производная от тактов CPU (P4)**: эмулятор не использует host-время внутри модели. `timing::instruction_cycles()` → `Machine::add_cycles(n)` → PIT-тики (1.193182 МГц) → IRQ0 → PIC → IVT; goстовые часы = эпоха + `cycles/hz` (детерминированный режим) или host-время (`[time] deterministic=false`). Eдиный календарь `dos::calendar` (Hinnant, кламп 1980..2107). См. `docs/timing.md`.
 
 ## Ключевые архитектурные решения
 
@@ -21,6 +22,10 @@ CPU обращается к памяти, портам и прерываниям
 - Подменять реализацию шины (Motherboard для реального железа, CpuBus для тестов)
 - Добавлять MMIO, перехватывать доступ к памяти для видео/ROM
 - Легко тестировать CPU изолированно
+
+Время в трейте: `cycles()`/`add_cycles()` — счётчик тактов машины и «прокрутка» времени.
+CPU добавляет такты за инструкцию (`timing::instruction_cycles()`), Motherboard переводит
+их в тики PIT и видео-retrace.
 
 ### 2. `CpuBus` — мост между CPU и DOS
 
@@ -44,7 +49,7 @@ X86Cpu::step(&mut self, machine: &mut dyn Machine)
 
 Проблема: INT 21h/AH=01h должен ждать нажатия клавиши, но эмулятор не может блокироваться (в графическом режиме нужно обновлять экран и опрашивать окно).
 
-Решение: Механизм re-dispatch — `SuspendedCall` сохраняет только вектор прерывания (поля CS:IP:SP:SS:flags не используются). Основной цикл `step_frame()` при обнаружении `suspended` вызывает `pump_events()` для обновления окна, опрашивает клавиатуру и рендерит dirty-кадры. При появлении клавиши прерывание вызывается заново через `dispatch(vector)`. Во время ожидания окно обновляется каждые ~50ms.
+Решение: Механизм re-dispatch — `SuspendedCall` сохраняет только вектор прерывания (поля CS:IP:SP:SS:flags не используются). Основной цикл `step_frame()` при обнаружении `suspended` прокручивает idle-кванты (время идёт через тот же путь, что и `sti; hlt`, Q219=B), вызывает `pump_events()` для обновления окна, опрашивает клавиатуру и рендерит dirty-кадры. При появлении клавиши прерывание вызывается заново через `dispatch(vector)`. Во время ожидания обслуживаются только **нативные** векторы (тик BDA/EOI); ненативные IRQ остаются в IRR PIC и доходят после `resume()` (Б309).
 
 ### 4. Внутренние vs внешние прерывания
 
@@ -121,11 +126,14 @@ DOS-программы ждут 8.3-имена и DOS-атрибуты, а хо�
 
 ```
 main()
-  ├── Cli::parse()                      (--max-call-depth в 1..=255, --no-stdin-keys, --graphics)
+  ├── Cli::parse()                      (--max-call-depth 1..=255, --no-stdin-keys, --graphics,
+  │                                      --mount X=PATH[,ro|rw], --log-format, --stop-format)
   ├── App::load_from_file(config?: Option<PathBuf>) → Result<Self, ConfigError>
   │     -c задан → load::read (отсутствие/битость — фатально; Q143=B, Б102)
   │     иначе    → read_if_exists("config.toml") → None → дефолты
   │     формат: JSON (первый `{`) или TOML (Б99); [environment] ключи нормализуются (Б269/Б271)
+  │     deny_unknown_fields (Q164), validate() секций (в т.ч. [time], базы PIC)
+  │     apply_cli_overrides (--log-format/--stop-format/--max-call-depth/--mount)
   ├── resolve_program_path()            → поиск по PATH (COM/EXE/BAT), если без расширения
   │
   ├── ВЕТВЬ BAT (.BAT/.CMD):
@@ -136,21 +144,22 @@ main()
   │           ├── Встроенные: echo/cd/cls/goto/if/set/pause/call/exit/rem/смена диска
   │           └── Внешние: resolve_command() → run_batch (глубина+1) | run_external()
   │                 run_external():
-  │                   loader::load_executable() → свежий DosSystem
+  │                   loader::load_executable() → свежий DosSystem (с TimeConfig через BatConfig)
   │                   перенос CWD/env/дров → child_loop(&mut ds, display, pump)
   │                   чтение CWD/env обратно в ShellState
   │
   ├── ВЕТВЬ EXE/COM:
-  │     loader::load_executable(program, no_log, machine_cfg, environment, args) → инициализирует SYSVARS
+  │     loader::load_executable(program, cpu, machine_cfg, time, environment, args)
   │     монтирование дисков, set_search_path_from_env(PATH), setup_program_directory()
   │     init_stdin_bridge() — RawTerminal (crossterm raw-mode, если не --no-stdin-keys)
   │     Цикл: step_frame(display)
-  │           ├── step() → execute opcode
+  │           ├── пока cycles-старт < frame_cycles (cpu_hz/fps)
+  │           ├── suspended → idle-квант + pump_events + poll_keys + native IRQ0→BDA
+  │           ├── step() → execute opcode (+cycles через timing)
+  │           ├── pending_interrupt → dispatch; иначе PIC-арбитраж → IRQ0→INT 08h
   │           ├── exec_request? → process_manager.start_child() (EXEC внутри DOS-программы)
-  │           ├── halt/program_terminated + parent_stack → finish_child()
-  │           ├── tick_timer() → IRQ0 каждые ~55ms
-  │           ├── Опрос клавиатуры каждые 256 инструкций
-  │           ├── При suspend: pump_events() + рендер dirty-кадров + re-dispatch по клавише
+  │           ├── is_stopped()/program_terminated + parent_stack → finish_child()
+  │           ├── Опрос клавиатуры каждые 256 шагов
   │           └── Рендер при VRAM dirty (после цикла, не посередине)
   └── process::exit(код программы) — после выхода из run_main() (RAII-гарды отработали)
 ```
@@ -166,6 +175,8 @@ cr0               — для MOV CR0/CR3, #NM FPU (EM/TS/MP)
 fpu               — FpuState (CW/SW/TOP/Tag, стек F80)
 pending_interrupt — для обработки внутренних SWI
 inhibit_interrupts / intr_shadow_arm — подавление прерываний на следующую инструкцию (STI/MOV SS/POP SS)
+idle_hlt          — HLT при IF=1: время идёт (IDLE_CYCLES/шаг), инструкции не выбираются (T0.2.4)
+rep_restart       — перезапуск REP-итерации (EIP в начало строки, одна итерация за step)
 tracer            — Box<dyn Tracer>
 instruction_bytes — сбор байтов для трассировки
 instruction_start_cs/ip — начало инструкции (для StopReport)
@@ -192,11 +203,13 @@ model       — Option<String>
 Memory            — RAM (boxed-slice)
 Keyboard          — 8042 + BIOS buffer (VecDeque<u16>)
 VideoMemory       — Text80x25 / Mode13h / Mode0Dh-12h (planar), cursor (row/col), dirty flag,
-                    retrace_epoch, attr_flip_flop, dac[256][3], seq_regs[5], grc_regs[9],
-                    crtc_regs[0x19], ac_regs[0x15], latches[4], dac_pixel_mask,
-                    dac_write/read_index
-Pic               — 8259 (master + slave masks)
-Pit               — 8253 (3 channels, wall-clock stub)
+                    retrace (двигается тактами из add_cycles), attr_flip_flop, dac[256][3],
+                    seq_regs[5], grc_regs[9], crtc_regs[0x19], ac_regs[0x15], latches[4]
+Pic               — 8259A ×2 каскад: ICW/OCW, IRR/ISR, маски, rotate, poll (T0.2.1)
+Pit               — 8254: три канала, режимы 0–5, latch, reload (T0.1.3); тактируется из add_cycles
+cycles: u64       — счётчик тактов машины
+cpu_hz: NonZeroU32 — частота выбранной модели CPU
+pit_acc: u64      — остаток конверсии такты→тики PIT
 a20_gate          — enabled/disabled + command pending
 ```
 
@@ -207,8 +220,11 @@ cpu: X86Cpu
 filesystem: FileSystem          — многодисковая FS + поиск по PATH (program_drive/program_dir/search_path)
 ems: EmsState                   — EMS 4.0 состояние
 first_mcb_segment               — начало цепочки MCB
+frame_cycles: u64               — бюджет кадра в тактах (cpu_hz / fps)
+clock_base_secs: i64            — эпоха гостевых часов (base_date или время хоста)
+machine_config / time_config    — MachineConfig + TimeConfig (deterministic/fps/base_date)
 dta_segment/offset              — Disk Transfer Area
-suspended: Option<SuspendedCall> — ожидание клавиши
+suspended: Option<SuspendedCall> — ожидание клавиши (idle-HLT)
 console_input: ConsoleInputState — AH=0Ah буферизованный ввод
 exit_code: u8                   — код выхода программы
 program_terminated: bool        — флаг завершения (INT 20h/AH=4Ch)
@@ -266,9 +282,10 @@ errorlevel: u8
 4. **EXEC AL=01h/AL=03h** (load-only/overlay) — пока возвращают CF=1/AX=1
 5. **CALL :label** в BAT-интерпретаторе (подпрограммы) — на Этапе 4 не поддерживается
 6. **VGA SVGA**: VESA BIOS Extensions 2.0+
-7. **CPU speed control**: cycle-accurate PIT и синхронизация
+7. **Точные таблицы тактов** (T0.1.7): сейчас — грубая модель `timing.rs` (пропорциональность, детерминизм)
 8. **Отладчик**: встроенный отладчик с брейкпоинтами
 9. **Трансцендентные x87** (FSIN/FCOS/FPTAN/FPATAN/F2XM1/FYL2X) и unmasked-исключения через IRQ (#NM)
-10. **Полные форматы трассы** DosBox/JSON (`TraceFormat::is_stub`), проброс `--trace-format`/`--stop-format` в CLI
+10. **Полные форматы трассы** DosBox/JSON (`TraceFormat::is_stub`); `--log-format`/`--stop-format` уже проброшены в CLI (13.12.2026), но DosBox/JSON — fallback на Default
 11. **INT 21h/AH=71h (LFN API)**: подключить диспетчер к готовому файловому слою (персистентные 8.3-алиасы, длинные имена); MKDIR/RMDIR (39h/3Ah) на базе `walk`/резолвера
-12. **Конфигурация**: валидация схемы (неизвестные ключи/типы → понятные ошибки) поверх `emu_config::load`
+12. **Конфигурация**: расширить валидацию схемы (machine/sound/providers/ports/gui)
+13. **RTC (MC146818)** — CMOS RAM, порты 0x70/0x71; speaker через `Pit::out()` (T4.3)
