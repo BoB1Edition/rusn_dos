@@ -1,11 +1,9 @@
-# Ver: 6 File: ./Cargo.toml
-
+#Ver: 8 File: ./Cargo.toml
 [package]
 name = "rusn_dos"
 version = "0.1.0"
 edition.workspace = true
 rust-version.workspace = true
-
 [dependencies]
 clap = { workspace = true }
 env_logger = { workspace = true }
@@ -18,20 +16,20 @@ dos = { workspace = true }
 gui = { workspace = true }
 emu_diag = { workspace = true }
 emu_config = { workspace = true }
-
+emu_host = { workspace = true }
 [workspace]
 members = ["crate/*"]
 resolver = "3"
-
 [workspace.package]
 edition = "2024"
 rust-version = "1.100.1"
-
 [workspace.dependencies]
 clap = { version = "4.6.10", features = ["derive"] }
 env_logger = "0.11.13"
 log = { version = "0.4.35", features = ["std"] }
 serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+toml = "1.2.3"
 crossterm = "0.29.0"
 bus = { path = "crate/bus" }
 x86 = { path = "crate/x86" }
@@ -39,13 +37,11 @@ dos = { path = "crate/dos" }
 gui = { path = "crate/gui" }
 emu_diag = { path = "crate/emu_diag" }
 emu_config = { path = "crate/emu_config" }
-
+emu_host = { path = "crate/emu_host" }
 [profile.dev]
 opt-level = 1
-
 [profile.dev.package."*"]
 opt-level = 2
-
 [profile.release]
 lto = "fat"
 codegen-units = 1

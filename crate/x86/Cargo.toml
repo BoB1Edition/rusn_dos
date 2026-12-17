@@ -2,10 +2,10 @@
 
 [package]
 name = "x86"
-version = "0.1.0"
-edition = "2024"
+edition.workspace = true
+rust-version.workspace = true
 
 [dependencies]
-bus = { version = "0.1.0", path = "../bus" }
-emu_diag = { version = "0.1.0", path = "../emu_diag" }
+bus = { workspace = true }
+emu_diag = { workspace = true }
 log = { version = "0.4.35", features = ["std"] }

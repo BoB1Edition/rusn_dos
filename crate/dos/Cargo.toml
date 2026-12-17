@@ -1,15 +1,14 @@
-# Ver: 3 File: ./crate/dos/Cargo.toml
-
+#Ver: 4 File: ./crate/dos/Cargo.toml
 [package]
 name = "dos"
-version = "0.1.0"
-edition = "2024"
-
+edition.workspace = true
+rust-version.workspace = true
 [dependencies]
-bus = { version = "0.1.0", path = "../bus" }
-x86 = { version = "0.1.0", path = "../x86" }
-emu_diag = { version = "0.1.0", path = "../emu_diag" }
+bus = { workspace = true }
+x86 = { workspace = true }
+emu_diag = { workspace = true }
+emu_host = { workspace = true }
+emu_config = { workspace = true }
 log = { version = "0.4.35", features = ["std"] }
-emu_config = { path = "../emu_config" }
 toml = "1.2.3"
 serde = { version = "1.0.230", features = ["derive"] }

@@ -1,4 +1,4 @@
-// Ver: 16 File: crate/dos/src/system.rs
+// Ver: 17 File: crate/dos/src/system.rs
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -70,10 +70,6 @@ pub struct DosSystem {
     pub sysvars_offset: u16,
 }
 
-/// T0.1.5: бюджет кадра в тактах CPU = cpu_hz / fps.
-/// `fps.max(1)` — страховка от деления на ноль при ручном TimeConfig:
-/// fps=0 трактуется как 1 (бюджет = секунда тактов), а не «бюджет = 1».
-/// Из конфига fps ≥ 1 гарантирует TimeConfig::validate.
 fn frame_budget_cycles(cpu_hz: u32, fps: u16) -> u64 {
     (cpu_hz as u64 / fps.max(1) as u64).max(1)
 }
@@ -238,10 +234,6 @@ impl DosSystem {
         if self.cpu.is_stopped() || !self.cpu.can_accept_intr() || !self.machine.pic.has_pending() {
             return;
         }
-        // Б309: пока гость припаркован в шиме INT 16h, обслуживаем ТОЛЬКО
-        // нативные векторы. Guest-обработчик побежал бы с IP за INT 16h,
-        // а вернуться ему некуда — трамплины появятся в T0.3.2.
-        // Ненативный IRQ остаётся в IRR и дойдёт сразу после resume().
         if self.suspended.is_some() {
             match self.machine.pic.pending_vector() {
                 Some(v) if ivt::is_internal(&self.machine, v) => {}
@@ -327,14 +319,16 @@ impl DosSystem {
         let mut executed = 0usize;
         let mut idle = 0usize;
 
-        // is_stopped(), не halted: idle-HLT не должен завершать кадр (T0.2.4).
+        
         while !self.cpu.is_stopped()
             && self.machine.cycles().wrapping_sub(start) < self.frame_cycles
         {
-            // (1) Ожидание клавиши (DOS INT 16h). Инструкций нет, тактов нет.
             if self.suspended.is_some() {
-                self.step(); // idle-квант + арбитраж IRQ0 → BDA
-                // Опрос хоста — не на каждой итерации: иначе 275k pump'ов за кадр.
+                debug_assert!(
+                    self.cpu.is_idle(),
+                    "suspended ⇒ idle: парковка только через suspend_for_key"
+                );
+                self.step();
                 if idle % POLL_INTERVAL == 0 {
                     if let Some(d) = display.as_deref_mut() {
                         d.pump_events();
@@ -361,11 +355,9 @@ impl DosSystem {
                 continue;
             }
 
-            // (2) Одна инструкция ИЛИ один idle-квант HLT (T0.2.4).
             self.step();
             executed += 1;
 
-            // (3) EXEC: запуск ребёнка.
             if self.exec_request.is_some() {
                 let mut pm = std::mem::take(&mut self.process_manager);
                 match pm.start_child(self) {
@@ -380,8 +372,6 @@ impl DosSystem {
                 continue;
             }
 
-            // (4) Завершение ребёнка. is_stopped(), не halted:
-            //     ребёнок в idle-HLT ещё жив.
             if !self.process_manager.parent_stack.is_empty()
                 && (self.cpu.is_stopped() || self.program_terminated)
             {
@@ -391,7 +381,6 @@ impl DosSystem {
                 continue;
             }
 
-            // (5) Опрос ввода хоста.
             if executed % POLL_INTERVAL == 0 {
                 if let Some(d) = display.as_deref_mut() {
                     if !d.is_open() {
@@ -429,10 +418,8 @@ impl DosSystem {
             ip: 0,
             flags: 0,
             sp: 0,
-            ss: 0, // больше не используются
+            ss: 0,
         });
-        // Q219=B: ожидание — настоящий idle-HLT. Время идёт тем же квантом,
-        // что и guest `sti; hlt`, а не отдельным add_cycles в step_frame.
         self.cpu.enter_idle();
         log::debug!("Suspended INT {:02X}h for key wait (idle)", vector);
     }
@@ -446,7 +433,6 @@ impl DosSystem {
 
         let base = ((SYSVARS_SEG as u32) << 4) + SYSVARS_OFF as u32;
 
-        // -2: Segment of first MCB
         self.machine
             .write_mem_u16(base.wrapping_sub(2), self.first_mcb_segment);
 

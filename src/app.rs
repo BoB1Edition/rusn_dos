@@ -1,4 +1,4 @@
-// Ver: 24 File: ./src/app.rs
+// Ver: 25 File: ./src/app.rs
 use bus::Display;
 use bus::peripherals::keyboard::Keyboard;
 use dos::bat::BatConfig;
@@ -497,25 +497,24 @@ impl App {
         ds.filesystem
             .set_search_path_from_env(self.environment.get("PATH").unwrap_or(""));
         self.apply_workdir(&mut ds.filesystem, &workdir);
-        let _raw = if !no_stdin_keys {
+        let raw = if !no_stdin_keys {
             crate::stdin_bridge::RawTerminal::try_enable()
         } else {
             None
         };
+        let mut pacer = emu_host::FramePacer::new(self.time.fps);
         loop {
             if ds.cpu.is_stopped() || ds.program_terminated {
                 break;
             }
-            if _raw.is_some() {
+            if raw.is_some() {
                 crate::stdin_bridge::poll_keys(&mut ds.machine.keyboard);
             }
             ds.step_frame(None);
-            if ds.suspended.is_some() {
-                if no_stdin_keys {
-                    return Err(crate::stdin_bridge::NO_STDIN_KEYS_ERR.into());
-                }
-                std::thread::sleep(std::time::Duration::from_millis(10));
+            if ds.suspended.is_some() && no_stdin_keys {
+                return Err(crate::stdin_bridge::NO_STDIN_KEYS_ERR.into());
             }
+            pacer.wait();
         }
         if ds.program_terminated {
             log::info!("Program exited with code: {}", ds.exit_code);
@@ -551,7 +550,6 @@ impl App {
             self.video.width as usize,
             self.video.height as usize,
         )?;
-        window.set_target_fps(self.time.fps.into());
 
         if Self::is_bat(&program) {
             let (drive, dir) = self.initial_dos_dir(&plan, &workdir);
@@ -639,11 +637,13 @@ impl App {
         ds.filesystem
             .set_search_path_from_env(self.environment.get("PATH").unwrap_or(""));
         self.apply_workdir(&mut ds.filesystem, &workdir);
+        let mut pacer = emu_host::FramePacer::new(self.time.fps);
         while !ds.cpu.is_stopped() && !ds.program_terminated {
             if !window.is_open() {
                 break;
             }
             ds.step_frame(Some(&mut window));
+            pacer.wait();
         }
         if ds.program_terminated {
             log::info!("Program exited with code: {}", ds.exit_code);
@@ -796,9 +796,10 @@ impl App {
             self.video.width as usize,
             self.video.height as usize,
         )?;
-        window.set_target_fps(self.time.fps.into());
+        let mut pacer = emu_host::FramePacer::new(self.time.fps);
         while window.is_open() {
             window.pump_events();
+            pacer.wait();
         }
         Ok(0)
     }
