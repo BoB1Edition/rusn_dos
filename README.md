@@ -42,7 +42,7 @@ RUST_LOG=debug cargo run Run test/test1
 │   │   └── peripherals/video/  # VGA — core, dac, planar, render, peripheral, vbe, types
 │   ├── x86/          # 80386+ CPU (регистры, флаги, ModRM, декодер) + x87 FPU (fpu/)
 │   │   ├── instructions/  # alu/ (core, util, eval, inst, bcd, incdec, group), mov/ (rm, imm, str_ops), bit, shift, control, exchange, group, stack, system/ (control, flags, interrupt, io, misc, regs)
-│   │   ├── fpu/          # x87 — f80, arith, convert, state, control, esc
+│   │   ├── fpu/          # x87 — f80, arith/ (types, util, basic, cmp, integer), convert/ (int, float, bcd), state/ (tag, fpu), control, esc/ (d8, d9, dc, dd, misc)
 │   │   └── stop.rs       # единая точка фатальной остановки (StopReport → emu_diag)
 │   ├── emu_diag/     # Лист-крейт диагностики: StopKind, StopReport (текст/JSON), TraceFormat/StopFormat
 │   ├── emu_host/     # Хостовый слой: FramePacer (кадрирование хост-цикла, единственное легальное Instant)

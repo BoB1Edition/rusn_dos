@@ -79,7 +79,7 @@
 
 ## 2.5. x87 FPU
 
-- `[x]` Модуль `crate/x86/src/fpu/`: f80, arith, convert, state, control, esc
+- `[x]` Модуль `crate/x86/src/fpu/`: f80, arith/ (types, util, basic, cmp, integer), convert/ (util, int, float, bcd), state/ (tag, fpu), control, esc/ (d8, d9, dc, dd, misc)
 - `[x]` Арифметика: FADD/FSUB/FMUL/FDIV/FSQRT/FNEG/FABS, сравнения (FCOM/FTST/FUCOM)
 - `[x]` Конверсия: FILD/FIST/FSTP i16/i32/i64/f32/f64, BCD
 - `[x]` Состояние: CW/SW/TW/TOP, #NM при CR0.EM/TS, маскируемые флаги
@@ -216,12 +216,17 @@
 ## 10. Рефакторинг — Разбивка файлов на модули
 
 - `[x]` alu/, mov/, system/ (x86); dos/ (interrupts); filesystem/, loader/, bat/runner/;
-  process.rs; stop.rs; video/; fpu/; calendar.rs (13.12); ivt.rs (трамплины, 19.12)
+  process.rs; stop.rs; video/; fpu/; calendar.rs (13.12); ivt.rs (трамплины, 19.12);
+  fpu/`esc`+`convert`+`state`, instructions/`group`, dos/`system`, emu_config/`config`,
+  video/`core` (19.12, R9b)
+- `[x]` fpu/`esc/tests`+`arith/tests`, bus/`pic`, dos/`bios`, dos/`mcb`,
+  filesystem/`find`, emu_diag (lib → kind/snap/report/format), x86/`executor`,
+  alu/`inst` (19.12, R9c)
 - `[ ]` `shift.rs` — подкаталог при разрастании
 - `[ ]` `control.rs` (x86) — подкаталог
-- `[ ]` `system.rs` (dos, ~867 стр.) — god object, частями выносить (тайминг уже
-  вынесен в calendar/timing; прерывания — в ivt.rs; Дальше — по мере)
-- `[ ]` group.rs — убрать дубли read16/write16 (ERRORS.md #12)
+- `[x]` `system.rs` (dos, ~867 стр.) — god object, разбит на `system/` (19.12):
+  ems, types, machine, mem, construct, clock, render, step, sysvars, tests
+- `[x]` group.rs — убраны дубли read16/write16 через общий `group/util.rs` (19.12)
 
 ## 11. Сборка и CI
 

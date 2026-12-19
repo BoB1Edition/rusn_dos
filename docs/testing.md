@@ -46,10 +46,10 @@ assert_eq!(cpu.registers.ax(), 0x1234);
 `#[cfg(test)] mod tests` прямо в файле, `X86Cpu::new()` + `Motherboard::new(size)`
 (или 1 МБ), вызов функции вручную, проверка регистров/флагов/памяти.
 Примеры крупных наборов:
-- `x86/src/fpu/` — arith 59, convert 42, f80 12, state 19, control 4, esc 34;
+- `x86/src/fpu/` — arith/ 59, convert/ 42, f80 12, state/ 19, control 4, esc/ 34;
 - `x86/src/instructions/` — bit/shift/group/system и др.;
 - `bus/src/peripherals/pit.rs`, `pic.rs`, `motherboard.rs`;
-- `dos/src/system.rs` — тайминг/прерывания (бюджет кадра, idle-HLT, Б309);
+- `dos/src/system/` — тайминг/прерывания (бюджет кадра, idle-HLT, Б309);
 - `dos/src/calendar.rs`, `filesystem/` (attr 4, find 2, loader 2, exe_header 1, device 3…).
 
 ## Интеграционные тесты DOS (`crate/dos/tests/`)
@@ -101,7 +101,7 @@ cargo clippy --workspace        # линт (НИЖЕ — текущее сост
 ```
 
 Текущее состояние линта `cargo clippy --workspace`: **не чист** (см. ERRORS.md —
-остались стилевые warnings `base_val`, `dh`, unused `machine`/`addr` в `esc.rs`,
+остались стилевые warnings `base_val`, `dh`, `result_unit_err` в `fpu/state`,
 unused dependency `bus` в 6 крейтах-заглушках, ворнинг манифеста `emu_config`
 про semver-метаданные `toml`).
 

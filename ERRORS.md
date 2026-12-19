@@ -107,8 +107,10 @@
 
 - **Severity:** LOW
 - `modrm.rs:85,185` — `let mut base_val = 0u32;` (перезаписывается до чтения) → `let mut base_val;`
-- `fpu/arith.rs:316` — `mut sticky` не нужен; `fpu/convert.rs:418` — `mut sig` не нужен.
-- `fpu/esc.rs:510` — `dispatch_df` не использует `machine`/`addr` → `_machine`/`_addr`.
+
+> ✅ RESOLVED при разбиении `arith/` и `esc/`+`convert/` (19.12.2026):
+> `fpu/arith.rs:316` (mut sticky), `fpu/convert.rs:418` (mut sig), `fpu/convert.rs`
+> (лишние `as u32`, BCD-циклы), `fpu/esc.rs:510` (`dispatch_df` → `_machine`/`_addr`).
 
 ### 50. `bus` style-warnings
 
@@ -198,7 +200,7 @@
 
 ### 13. `INT 21h AH=48h` c `BX=0` обрабатывается неверно
 
-- **Файлы:** `crate/dos/src/interrupts/dos/memory.rs:8-29`, `crate/dos/src/mcb.rs`
+- **Файлы:** `crate/dos/src/interrupts/dos/memory.rs:8-29`, `crate/dos/src/mcb/`
 - **Severity:** MEDIUM
 - **Описание:** `BX=0` («выделить самый большой блок») трактуется буквально:
   `paragraphs=0` → дегенеративный нулевой блок; `BX` не заполняется максимумом.
@@ -239,7 +241,7 @@
 
 ### 22. `init_memory_map()` — мёртвый код
 
-- **Файл:** `crate/dos/src/mcb.rs:36` — не вызывается нигде (цепочка MCB строится
+- **Файл:** `crate/dos/src/mcb/chain.rs:9` — не вызывается нигде (цепочка MCB строится
   вручную в загрузчиках). Удалить или подключить.
 
 ### 30. `mov_rm16_sreg`/`mov_sreg_rm16` — только 16-битные формы

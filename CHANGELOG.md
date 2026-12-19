@@ -71,6 +71,58 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   в члены; dos/x86 на `edition.workspace`/`rust-version.workspace`.
 - `bat/runner/flow.rs` `child_loop` — `FramePacer::wait()` вместо
   suspend-sleep; `app.rs` — pacer в `run()`/`run_with_graphics()`/`run_window()`.
+- **Разбиение `fpu/arith.rs` на каталог `fpu/arith/`** (`types.rs` — RoundingMode/
+  ExceptionFlags/CmpResult; `util.rs` — Unpacked, GRS-сдвиги, round_pack/round_single;
+  `basic.rs` — add/sub/mul/div/sqrt/neg; `cmp.rs` — cmp/ftst; `integer.rs` —
+  round_to_integer; `tests.rs` — 59 юнит-тестов). API сохранён: `arith::add` и другие
+  пути в `esc.rs`/`convert.rs`/`state.rs` работают через re-export'ы `arith/mod.rs`.
+  Заодно убран лишний `mut sticky` в `add` (был ERRORS.md #49).
+- **Тот же рефакторинг для ещё 7 больших файлов (R9b)**:
+  - `fpu/esc.rs` → `esc/` (`mod.rs` — execute_esc/not_impl/CR0_*; `d8`, `d9`, `dc`,
+    `dd` — диспетчеры по группам опкодов; `misc` — DA/DB/DE/DF; `tests.rs` 34).
+    Выброшены `unused machine`/`addr` в `dispatch_df` (был ERRORS.md #49).
+  - `fpu/convert.rs` → `convert/` (`mod.rs` re-export'ы; `util` — Norm/round_shift/
+    should_increment/from_u64_mag; `int`, `float`, `bcd`; `tests.rs` 42). Исправлены
+    clippy-замечания (`as u32`, BCD-циклы, `mut sig` — был ERRORS.md #49).
+  - `fpu/state.rs` → `state/` (`mod.rs` — биты STAT_*/CTRL_* + re-export'ы;
+    `tag.rs` — Tag; `fpu.rs` — FpuState; `tests.rs` 19).
+  - `x86/instructions/group.rs` → `group/` (`mod.rs` re-export'ы; `f6f7`, `ff`,
+    `util` — общие read/write/mul_flags/div_checked/idiv_checked; `tests.rs` 15).
+    Дубли read16/write16 убраны через общий `util.rs`.
+  - `emu_config/src/lib.rs` → типы в `config/` (`mod.rs` — валидаторы + re-export'ы;
+    `machine` (Cpu/Machine/Providers/Interrupts/Ports), `media` (Video/Sound/Gui),
+    `io` (Driver/Filesystem/Shell), `time`, `run` (Run/Toolchain/Log), `environment`,
+    `tests.rs` 26). Публичный путь `emu_config::*` сохранён.
+  - `dos/src/system.rs` → `system/` (`mod.rs` — структура DosSystem; `ems`,
+    `types` (ConsoleInputState/ExecRequest), `machine` (CpuBus/Machine impls),
+    `mem`, `construct` (new/push16/suspend_for_key), `clock`, `render`,
+    `step` (step/step_frame/native-gate), `sysvars`, `tests.rs` 19).
+  - `bus/peripherals/video/core.rs` → `core/` (`mod.rs` — VideoMemory/new/consts;
+    `timing` (advance_cycles/input_status_1), `mode`, `crtc`, `mmio`, `palette`,
+    `tests.rs` 4).
+  Все внешние пути (`crate::system::*`, `emu_config::*`, `arith::*`, `convert::*`,
+  `group::group_f6`…) сохранены re-export'ами; тесты и поведение не изменены.
+- **Разбиение ещё 9 файлов (R9c)**:
+  - `fpu/esc/tests.rs` → `esc/tests/` (`mod.rs` + `d8`/`d9`/`dc`/`dd`/`misc`, 34 теста);
+  - `fpu/arith/tests.rs` → `arith/tests/` (`mod.rs` + `basic`/`mul`/`div`/`sqrt`/`cmp`, 59);
+  - `bus/peripherals/pic.rs` → `pic/` (`mod.rs` — Pic/Chip/базы; `cascade.rs`;
+    `ports.rs` — Peripherals; `tests.rs` 11);
+  - `dos/interrupts/bios.rs` → `bios/` (`mod.rs` re-export'ы; `video`, `input`,
+    `memory`, `clock`, `tty`);
+  - `dos/mcb.rs` → `mcb/` (`mod.rs` — MCB/сигнатуры; `chain.rs`; `alloc.rs`;
+    `modify.rs`; `query.rs`);
+  - `dos/filesystem/find.rs` → `find/` (`mod.rs` — FindFirst/Next, контексты;
+    `wildcard.rs`; `time.rs`; `tests.rs` 2);
+  - `emu_diag/src/lib.rs` → `kind.rs` (StopKind/EXIT_EMULATOR_STOP), `snap.rs`,
+    `report.rs`, `format.rs` (+ `lib.rs` re-export'ы всех публичных путей);
+  - `x86/executor.rs` → `executor/` (`mod.rs` + `one.rs` — 1-байтовый диспетчер,
+    `two.rs` — 0F);
+  - `x86/instructions/alu/inst.rs` → `alu/inst/` (`mod.rs` re-export'ы;
+    `binop.rs` — rm/r-формы, `imm.rs` — AL/AX/EAX,imm).
+  Публичные пути (`crate::mcb::*`, `filesystem::find::*`, `emu_diag::*`,
+  `crate::executor::{execute,execute_0f}`, `alu::*`) сохранены re-export'ами;
+  тесты и поведение не изменены (в `find/` свернуты два вложенных `if`, clippy
+  в разнесённых файлах без замечаний).
 
 ### Fixed
 

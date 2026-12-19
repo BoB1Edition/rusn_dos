@@ -107,11 +107,14 @@ stop::halt / stop::halt_modrm   → build + finish
 `crate/x86/src/fpu/` — программная эмуляция сопроцессора x87 (387):
 
 - **`F80`** — 80-битный расширенный формат IEEE-754: знак, 15-битная экспонента, 64-битная мантисса. Хранит класс (`F80Class`) для special values (NaN/Inf/Denormal/Zero).
-- **`arith`** — распакованные (unpacked) арифметика/округление: `add/sub/mul/div/sqrt`, сравнения `cmp/ftst`, округление до целого. 4 режима округления (`RoundingMode`), флаги исключений (`ExceptionFlags`: invalid/denormal/zero-div/overflow/underflow/precision).
+- **`arith`** — каталог распакованной (unpacked) арифметики: `basic.rs` (`add/sub/mul/div/sqrt`), `cmp.rs` (`cmp/ftst`), `integer.rs` (`round_to_integer`), `util.rs` (Unpacked, GRS-сдвиги, `round_pack`), `types.rs` (4 режима округления `RoundingMode`, флаги исключений `ExceptionFlags`: invalid/denormal/zero-div/overflow/underflow/precision).
 - **`convert`** — конверсия F80 ↔ i16/i32/i64/f32/f64/BCD (80-битные BCD 18 цифр).
 - **`state`** — `FpuState` (CW/SW/TOP/Tag/стек 8 регистров), `Stats` биты исключений.
 - **`esc`** — диспетчер ESC-опкодов D8–DF (`execute_esc`): проверка CR0.EM/TS → #NM (в нашем случае halt+лог), декод ModRM, вызов операций, unmasked-исключение → halt+лог. Необработанные кодировки → `stop::halt_modrm(StopKind::FpuEsc, ...)`.
 - Каждое ESC-прерывание выполняет одну инструкцию x87; точность — отдельные юнит-тесты (arith 59, convert 42, f80 12, state 19, control 4, esc 34).
+- Разбивка fpu по каталогам (19.12): `arith/` (basic/cmp/integer/util/types),
+  `convert/` (int/float/bcd/util), `state/` (tag/fpu), `esc/` (d8/d9/dc/dd/misc);
+  крупные файлы dos/`system.rs` и x86/`group.rs` тоже разбиты на подкаталоги.
 
 ### 10. Файловая система: единый резолвер пути, 8.3-алиасы, sidecar-атрибуты
 

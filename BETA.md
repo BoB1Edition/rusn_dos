@@ -9,7 +9,7 @@
 - Спецгруппы: `system/` (`control`, `flags`, `interrupt`, `io`, `misc`, `regs`) — SGDT/SIDT/LGDT/LIDT/SMSW/LMSW, MOV CR, SETcc, INT/INTO/IRET (`push_frame` — единый владелец кадра), INT1 (debug trap), IN/OUT, AAM/AAD/CPUID/RDTSC (=такты)/WAIT/ARPL
 - `timing.rs` — стоимость инструкции в тактах (база + префиксы), `IDLE_CYCLES`
 - `model.rs` — модели CPU и частоты (`cpu_hz_nz`, NonZeroU32)
-- x87 FPU: `fpu/` (`f80`, `arith`, `convert`, `state`, `control`, `esc`) — программная эмуляция 80-битного расширенного формата
+- x87 FPU: `fpu/` (`f80`, `arith/` types+util+basic+cmp+integer, `convert/` int+float+bcd, `state/` tag+fpu, `control`, `esc/` d8+d9+dc+dd+misc) — программная эмуляция 80-битного расширенного формата
 - Трассировка, единая точка остановки `stop.rs` (+ `emu_diag::StopReport`)
 
 ### `emu_host` — Хостовый слой (кадрирование хост-цикла)

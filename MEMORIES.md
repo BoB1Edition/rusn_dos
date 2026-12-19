@@ -28,7 +28,7 @@ mem_write()` трейт-диспетчеризацией не вызываютс
 ### R12. Календарь DOS — один модуль
 Все расчёты эпоха→дата/время — в `crate/dos/src/calendar.rs` (Hinnant, кламп
 1980..2107, `parse_date` — единственный владелец формата "YYYY-MM-DD"). Дата/время
-файлов (find.rs), INT 21h/2Ah/2Ch, TZ-сдвиг — только через него. НЕ писать свои
+файлов (filesystem/find/time.rs), INT 21h/2Ah/2Ch, TZ-сдвиг — только через него. НЕ писать свои
 циклы деления эпохи (поймали на дубле #6).
 
 ### R13. Хост-время разрешено только в двух местах: эпоха и FramePacer
@@ -137,7 +137,7 @@ CS:IP:SP:SS с перемоткой стека.
 `tty_write()` пишет и в видеопамять и в stdout: программы должны быть "видимы" и в консоли, и в графическом окне.
 
 ### R8.1. SYSVARS/List of Lists инициализируются при загрузке
-`loader::load_executable()` вызывает `DosSystem::init_sysvars()` (сегмент `60:0026`), INT 21h/AH=52h возвращает `sysvars_segment:offset`; `init_memory_map()` в mcb.rs при этом не используется (цепочка MCB строится вручную в загрузчиках).
+`loader::load_executable()` вызывает `DosSystem::init_sysvars()` (сегмент `60:0026`), INT 21h/AH=52h возвращает `sysvars_segment:offset`; `init_memory_map()` в `crate/dos/src/mcb/chain.rs` при этом не используется (цепочка MCB строится вручную в загрузчиках).
 
 ### R9. Документация синхронна с кодом
 При любом функциональном изменении обновляются: AGENTS.md, CHANGELOG.md, DESIGN.md, ERRORS.md, GOALS.md, README.md, SKILL.md, TODO.md, MEMORIES.md + `docs/`. Документы на русском (основной язык), детали почему/как поменять — обязательны.
@@ -164,7 +164,7 @@ CS:IP:SP:SS с перемоткой стека.
 
 ### 2026-11-24/25 — x87 FPU, единый stop-report, тесты, мелкие фиксы (aibranch)
 
-- **x87 FPU** — новый `crate/x86/src/fpu/` (f80, arith, convert, state, control, esc): программная эмуляция 80-битного `F80`, базовые арифметические/конверсия, состояние x87, ESC-диспетчер D8–DF, #NM при CR0.EM/TS. Тесты: `test/test_fpu.asm` + 170 юнит-тестов в fpu/.
+- **x87 FPU** — новый `crate/x86/src/fpu/` (f80, arith, convert, state, control, esc): программная эмуляция 80-битного `F80`, базовые арифметические/конверсия, состояние x87, ESC-диспетчер D8–DF, #NM при CR0.EM/TS. Тесты: `test/test_fpu.asm` + 170 юнит-тестов в fpu/. (R9: `arith.rs` разбит на каталог `arith/` — types, util, basic, cmp, integer; R9b: тем же способом разбиты `esc.rs`→`esc/` (d8/d9/dc/dd/misc/tests), `convert.rs`→`convert/` (util/int/float/bcd/tests), `state.rs`→`state/` (tag/fpu/tests), `instructions/group.rs`→`group/` (f6f7/ff/util/tests), `emu_config/src/lib.rs`→типы в `config/` (machine/media/io/time/run/environment), `dos/src/system.rs`→`system/` (ems/types/machine/mem/construct/clock/render/step/sysvars/tests), `bus/.../video/core.rs`→`core/` (timing/mode/crtc/mmio/palette/tests).)
 - **emu_diag** — новый лист-крейт: `StopKind`, `StopReport` (текст/JSON, snapshots), `TraceFormat` (default/fixed; dosbox/json — stubs), `StopFormat` (text/json). Не зависит от CPU/шины/DOS.
 - **`stop.rs` (x86)** — единая точка фатальной остановки (`build`/`finish`/`halt`/`halt_modrm`); dos-слой дополняет отчёт `DosSnap`. Заменил 4 прежних дубля halt-логики.
 - **Фиксы**: AAA (0x37)/AAS (0x3F) реализованы (`alu/bcd.rs`); SHLD/SHRD `count==0 || count>w` → no-op (`bit.rs::double_shift`); начальные GDTR/IDTR = 0xFFFF (cpu.rs); `inhibit_interrupts` — корректный shadow (`intr_shadow_arm`, коммит в конце `step()`); AA/AAS/SHLD/SHRD — юнит-тесты.
@@ -212,7 +212,7 @@ CS:IP:SP:SS с перемоткой стека.
 - **BAT display borrow** — дисплей в `runner.rs` передаётся по значению `Option<&mut dyn Display>` через всю цепочку; заимствование окна живёт только на время вызова (`child_loop`), чтобы BorrowChecker не растягивал borrow на итерации.
 - **`--no-stdin-keys` + интерактивная программа** — `NO_STDIN_KEYS_ERR` в `stdin_bridge.rs`; в BAT-ветке своя константа `NO_STDIN_MSG` (дублирование, ждёт унификации).
 - **`tty_write`** — индекс `cursor_row * 80 + cursor_col` без bounds-check в `bios.rs` (ERRORS.md #3); писать в CRTC напрямую может увести за буфер.
-- **`file_ops.rs` / `misc.rs` / find.rs** — перевод epoch→дата/время ТОЛЬКО через `calendar.rs`;
+- **`file_ops.rs` / `misc.rs` / `filesystem/find/time.rs`** — перевод epoch→дата/время ТОЛЬКО через `calendar.rs`;
   старые копии удалены 13.12.2026 (закрыт ERRORS #6). Не заводить новые циклы деления эпохи.
 - **Время** — CPU добавляет такты через `timing::instruction_cycles()` в `step()` ДО
   `prefixes.clear()` (префиксы ещё живы). PIT/PIC/видео читают время только через

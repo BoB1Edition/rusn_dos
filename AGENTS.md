@@ -10,7 +10,7 @@
 - `crate/dos` — DOS-оболочка: загрузчики EXE/COM, BAT-интерпретатор, файловая система (многодисковая + устройства DOS + поиск по PATH), IVT (трамплины `F000:0200..05FF`), MCB, EMS, SYSVARS, EXEC (AH=4Bh/4Dh), прерывания (INT 08h–67h); `calendar.rs` — единый календарь DOS (даты/время/`parse_date`)
 - `crate/emu_host` — хостовый слой: `FramePacer` (T0.1.8) — жёсткая сетка дедлайнов FPS, единственное легальное применение `Instant` (P4); используется в `src/app.rs` и `bat/runner/flow.rs`, о нём не знает ни `DosSystem`, ни модель
 - `crate/gui` — графическое окно (minifb), клавиатура (scancode → DOS)
-- `crate/emu_config` — типы конфигурации (Resolution, MachineConfig, VideoConfig, SoundConfig, DriverConfig, CpuConfig, EnvironmentConfig, TimeConfig, InterruptsConfig, FilesystemConfig…) + загрузчик `load.rs` (формат по содержимому: JSON при первом `{`, иначе TOML; `ConfigError::{Io,Toml,Json}`, `read`/`read_if_exists`/`parse`; ошибки конфига фатальны, `deny_unknown_fields`, `validate()` секций)
+- `crate/emu_config` — типы конфигурации в `config/` (`machine` — Cpu/Machine/Providers/Interrupts/Ports, `media` — Video/Sound/Gui, `io` — Driver/Filesystem/Shell, `time`, `run` — Run/Toolchain/Log, `environment`) + загрузчик `load.rs` (формат по содержимому: JSON при первом `{`, иначе TOML; `ConfigError::{Io,Toml,Json}`, `read`/`read_if_exists`/`parse`; ошибки конфига фатальны, `deny_unknown_fields`, `validate()` секций)
 - `src/` — точка входа (clap CLI, subcommands Run/Win), загрузка конфига (config.toml/JSON, дефолты при отсутствии), CLI-оверрайды (`--log-format`/`--stop-format`/`--mount`/`--max-call-depth`), монтирование дисков, stdin_bridge (crossterm raw-mode), маршрутизация .BAT/.CMD
 - максимальное избегание длинных более 300-400 строк файлов исходников, длинные файлы допустимы только если разбить файл логически совсем не возможно (`./crate/bus/src/peripherals/fonts_vga8x16.rs`) или на время беты, группировка по логике в отдельные каталоги
 - максимальное избегание god object где только можно
@@ -36,14 +36,16 @@
 ### Разработка инструкций x86
 
 - Каждая группа инструкций в отдельном файле `crate/x86/src/instructions/`
-- Крупные файлы инструкций разбиваются на подкаталоги: `alu/` → `core.rs`, `util.rs`, `eval.rs`, `inst.rs`, `bcd.rs`, `incdec.rs`, `group.rs`, `mod.rs`; `mov/` → `rm.rs`, `imm.rs`, `str_ops.rs`, `mod.rs`.
+- Крупные файлы инструкций разбиваются на подкаталоги: `alu/` → `core.rs`, `util.rs`, `eval.rs`, `inst/` (`binop.rs`, `imm.rs`, `mod.rs`), `bcd.rs`, `incdec.rs`, `group.rs`, `mod.rs`; `mov/` → `rm.rs`, `imm.rs`, `str_ops.rs`, `mod.rs`; `group.rs` → `group/` (`f6f7`, `ff`, `util`, `tests`).
 - `crate/dos/src/interrupts/dos/` разбит на: `dispatch.rs`, `console.rs`, `file_ops.rs`, `dir.rs`, `find.rs`, `memory.rs`, `exec.rs`, `misc.rs`, `mod.rs`.
-- `crate/dos/src/filesystem/` разбит на: `mod.rs`, `types.rs`, `path.rs`, `device.rs`, `find.rs`, `search.rs`, `attr.rs` (sidecar DOS-атрибутов и персистентных 8.3-алиасов LFN).
+- `crate/dos/src/filesystem/` разбит на: `mod.rs`, `types.rs`, `path.rs`, `device.rs`, `find/` (`mod.rs` — FindFirst/FindNext и DTA-контексты, `wildcard.rs` — маски \*/? и атрибуты, `time.rs` — DOS-дата/время), `search.rs`, `attr.rs` (sidecar DOS-атрибутов и персистентных 8.3-алиасов LFN).
+- `crate/dos/src/mcb/` разбит на: `mod.rs` (структура MCB + валидация сигнатуры), `chain.rs` (init_memory_map, dump_chain), `alloc.rs` (allocate/free/coalesce), `modify.rs` (modify), `query.rs` (max_available/max_available_at).
+- `crate/emu_diag/src/` разбит на: `lib.rs` (рееа  re-exports), `kind.rs` (StopKind/EXIT_EMULATOR_STOP), `snap.rs` (снапшоты регистров/Prefix/ModRM/FPU/порт/DOS), `report.rs` (StopReport/Display), `format.rs` (TraceFormat/StopFormat).
 - `crate/dos/src/loader/` разбит на: `mod.rs` (детекция COM/EXE, `load_executable`, PSP/command-tail хелперы, `init_sysvars`), `com_loader.rs`, `exe_loader.rs`, `exe_header.rs`, `psp.rs`.
 - `crate/dos/src/process.rs` — `ProcessManager` (EXEC): `start_child`/`finish_child`, `ParentSnapshot`, `current_psp`, тracer ребёнка; `init_program_flags` — детерминированные Entry-флаги (IF=1, TF/DF=0).
 - `crate/dos/src/bat/runner/` разбит на: `exec.rs`, `commands.rs`, `resolve.rs`, `flow.rs`, `types.rs`, `util.rs`, `mod.rs` (резолв команд — через общий `path::split`/`walk`).
-- `crate/bus/src/peripherals/video/` разбит на: `core.rs`, `dac.rs`, `planar.rs`, `render.rs`, `peripheral.rs`, `vbe.rs`, `types.rs`, `mod.rs`.
-- `crate/x86/src/fpu/` — x87: `f80.rs` (80-битный формат), `arith.rs`, `convert.rs`, `state.rs`, `control.rs`, `esc.rs` (диспетчер D8–DF), `mod.rs`.
+- `crate/bus/src/peripherals/video/` разбит на: `core/` (`mod.rs`+`timing`+`mode`+`crtc`+`mmio`+`palette`+`tests`), `dac.rs`, `planar.rs`, `render.rs`, `peripheral.rs`, `vbe.rs`, `types.rs`, `mod.rs`.
+- `crate/x86/src/fpu/` — x87: `f80.rs` (80-битный формат), `arith/` (`mod.rs`+`types`+`util`+`basic`+`cmp`+`integer`+`tests`), `convert/` (`mod.rs`+`util`+`int`+`float`+`bcd`+`tests`), `state/` (`mod.rs`+`tag`+`fpu`+`tests`), `control.rs`, `esc/` (`mod.rs`+`d8`+`d9`+`dc`+`dd`+`misc`+`tests`), `mod.rs`.
 - ModRM разбирается через `ModRm::from_byte()` + `resolve_address()` / `resolve_offset()`
 - Префиксы 0x66/0x67 обрабатываются через `cpu.prefixes.has_operand_size / has_address_size`
 - Флаги: `compute_flags_u8/16/32()` для арифметики, `compute_logical_flags_*()` для логики
@@ -114,7 +116,7 @@ RUST_LOG=debug cargo run Run test/test1
 - Хост-FPS: единственное легальное `Instant` — `emu_host::FramePacer` (T0.1.8):
   `pacer.wait()` один раз в конце итерации хост-цикла (`App::run*`, `bat/runner/flow.rs`).
   НЕ использовать `thread::sleep`/`set_target_fps` для троттлинга.
-- Даты/время DOS: единый `crate/dos/src/calendar.rs` — даты файлов (find.rs), INT 21h/2Ah/2Ch,
+- Даты/время DOS: единый `crate/dos/src/calendar.rs` — даты файлов (filesystem/find/time.rs), INT 21h/2Ah/2Ch,
   `parse_date`; НЕ писать свои циклы/деления эпохи→дата.
 - EMS 4.0 (INT 67h) — в `crate/dos/src/interrupts/ems.rs`
 - Прерывания: IVT инициализируется в `crate/dos/src/ivt.rs` — 256 векторов на трамплины
@@ -129,10 +131,10 @@ RUST_LOG=debug cargo run Run test/test1
 - VBE — VESA BIOS Extensions: режимы 101h (640x480x256), 103h (800x600x256), 105h (1024x768x256), 112h (24-bit), LFB на 0xE0000000, банковский доступ через A0000
 - Железо: PIC (8259A ×2 каскад), PIT (8254 полный), клавиатура (8042), VGA (CRTC, sequencer, DAC, attribute controller, graphics controller) — в `crate/bus/src/peripherals/`; PIT/PIC тактируются из `Motherboard::add_cycles` (не через `tick()`, не host-таймерами)
 - Устройства DOS: `tty_write()` — пишет и в VRAM и в stdout (используется INT 21h/AH=02h,06h,09h,0Ah, INT 10h/AH=0Eh в текстовом режиме)
-- Неблокирующий ввод: `suspend_for_key(vector)` (поле `suspended: Option<u8>` в system.rs);
+- Неблокирующий ввод: `suspend_for_key(vector)` (поле `suspended: Option<u8>` в system/construct.rs);
   ожидание — реальный цикл `sti;hlt;jmp -4` в стабе INT 16h (Q234=B), завершение — через
   `ivt::IRET_EPILOGUE` (общий IRET). Rust-idle-цикла для suspend в `step_frame` нет.
-- SYSVARS/List of Lists: `init_sysvars()` в `crate/dos/src/system.rs` (сегмент `60:0026`), INT 21h/AH=52h возвращает `sysvars_segment:offset`
+- SYSVARS/List of Lists: `init_sysvars()` в `crate/dos/src/system/sysvars.rs` (сегмент `60:0026`), INT 21h/AH=52h возвращает `sysvars_segment:offset`
 - Окружение DOS: `EnvironmentConfig` в `crate/emu_config` (переменные PATH/COMSPEC/PROMPT; ключи нормализуются в верхний регистр, коллизии детерминированы — Б269/Б271), строится в PSP через `build_environment_block()` в `crate/dos/src/loader/psp.rs`; поиск программ по PATH в `resolve_program_path()` (src/app.rs), `resolve_for_open()` (filesystem.rs), `parse_search_path()` (`filesystem/path.rs`, используется app.rs/BAT)
 - Конфигурация: единый владелец разбора — `crate/emu_config/src/load.rs` (T0.7.1): формат по содержимому (JSON при первом `{`, иначе TOML — Б99), ошибки — `ConfigError::{Io,Toml,Json}`; явный `-c FILE` при отсутствии/битости — фатально (Q143=B/Б102), без `-c` допустимо отсутствие `config.toml` (дефолты); `-w <d>:\…` переключает текущий диск (Б272). НЕ добавлять сторонние крейты разбора конфига.
 - Ошибки: `Result<T, Box<dyn Error>>` в `src/`, `Result<T, String>` в `filesystem.rs`; коды выхода программы — `u8` (`App::run()`/`run_with_graphics()` возвращают `Result<u8, Box<dyn Error>>`, `main` завершается с кодом программы или 1 при ошибке эмулятора)

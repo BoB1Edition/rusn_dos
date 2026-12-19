@@ -189,7 +189,7 @@ idle-HLT.
 - `parse_date("YYYY-MM-DD")` — строгий, один владелец формата (используется и
   `App::validate`, и кодом `base_date`).
 
-Потребители: `filesystem/find.rs` (даты файлов), `interrupts/dos/misc.rs`
+Потребители: `filesystem/find/` (даты файлов), `interrupts/dos/misc.rs`
 (2Ah/2Ch). Дубль старого алгоритма из обоих мест удалён (починена ERRORS.md #6).
 
 ## 9. BDA-часы: INT 08h / 1Ah

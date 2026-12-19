@@ -63,12 +63,12 @@ Full 80386+ real-mode CPU implementation (partial protected mode) + software x87
 | `flags.rs` | Flag constants (CF, PF, AF, ZF, SF, OF, IF, DF, TF, IOPL, NT), `compute_flags_u8/16/32()`, `compute_logical_flags_*()` |
 | `cpu.rs` | `X86Cpu` struct, `PrefixState` (66/67/0F/F2/F3/F0/seg overrides), instruction fetch, `Cpu` trait impl, `intr_shadow_arm`/`inhibit_interrupts`, idle-HLT (`idle_hlt`), REP-перезапуск (`rep_restart`) |
 | `modrm.rs` | ModRM decoder with 16/32-bit addressing, SIB, segment defaults |
-| `executor.rs` | `execute(opcode)` and `execute_0f(opcode)` dispatch (single-byte + 0F prefix) |
+| `executor/` | `execute(opcode)` and `execute_0f(opcode)` dispatch (single-byte + 0F prefix) — `mod.rs`, `one.rs`, `two.rs` |
 | `timing.rs` | Instruction cost in cycles (T0.1.1): base + prefixes; `IDLE_CYCLES` для HLT |
 | `model.rs` | `CpuModel` + частоты (`cpu_hz_nz`, NonZeroU32) |
 | `tracer.rs` | Instruction logging via `Tracer` trait — `FileTracer` + `NullTracer`, format-aware (`TraceFormat`) |
 | `stop.rs` | Single fatal-stop point: `build`/`finish`/`halt`/`halt_modrm` → `emu_diag::StopReport` |
-| `fpu/` | x87 FPU: `f80.rs` (80-bit format), `arith.rs`, `convert.rs`, `state.rs`, `control.rs`, `esc.rs` (D8–DF dispatcher), `mod.rs` |
+| `fpu/` | x87 FPU: `f80.rs` (80-bit format), `arith/` (`types`, `util`, `basic`, `cmp`, `integer`), `convert/` (`int`, `float`, `bcd`), `state/` (`tag`, `fpu`), `control.rs`, `esc/` (`d8`, `d9`, `dc`, `dd`, `misc` — D8–DF dispatcher), `mod.rs` |
 | `instructions/` | 11 instruction category modules (`alu/` subdir, `mov/` subdir, `system/` subdir, `bit`, `shift`, `control`, `exchange`, `group`, `stack`) |
 
 ### `emu_diag` — Diagnostics Leaf Crate
@@ -77,7 +77,7 @@ Serializable-only leaf crate (no CPU/bus/DOS dependencies):
 
 | Module | Contents |
 |--------|----------|
-| `lib.rs` | `StopKind` (Opcode, Opcode0F, FpuEsc, Interrupt, Port, Mmio, ModelGate, …), `StopReport` (snapshots: RegsSnap/PrefixSnap/ModRmSnap/FpuSnap/PortSnap/DosSnap), `to_text()`/`to_json()`, `TraceFormat` (Default/Fixed; DosBox/Json stubs), `StopFormat` (text/json) |
+| `lib.rs` | Re-exports модулей (лист-крейт); `kind.rs` — `StopKind` (Opcode, Opcode0F, FpuEsc, Interrupt, Port, Mmio, ModelGate, …) + `EXIT_EMULATOR_STOP`; `snap.rs` — снапшоты RegsSnap/PrefixSnap/ModRmSnap/FpuRegSnap/FpuSnap/PortSnap/DosSnap; `report.rs` — `StopReport` `to_text()`/`to_json()` + `Display`; `format.rs` — `TraceFormat` (Default/Fixed; DosBox/Json stubs) и `StopFormat` (text/json) |
 
 ### `dos` — DOS Layer
 
@@ -85,15 +85,15 @@ Connects x86 CPU to DOS environment.
 
 | Module | Contents |
 |--------|----------|
-| `system.rs` | `DosSystem` — Motherboard + X86Cpu + FileSystem + EMS + DTA + suspend (idle-HLT) + `ProcessManager` + SYSVARS (60:0026) + гостовые часы/бюджет кадра |
+| `system/` | `DosSystem` — Motherboard + X86Cpu + FileSystem + EMS + DTA + suspend (idle-HLT) + `ProcessManager` + SYSVARS (60:0026) + гостовые часы/бюджет кадра. Файлы: `mod.rs`, `ems.rs`, `types.rs`, `machine.rs`, `mem.rs`, `construct.rs`, `clock.rs`, `render.rs`, `step.rs`, `sysvars.rs` |
 | `calendar.rs` | Единый календарь DOS: Hinnant, `dos_date/time`, кламп 1980..2107, `parse_date` |
 | `process.rs` | `ProcessManager` — жизненный цикл EXEC: `start_child()`/`finish_child()`, `ParentSnapshot` (память+CPU+DTA+break_check+tracer), `current_psp` |
 | `ivt.rs` | IVT initialization (0x00000-0x003FF), internal handler routing via CS=0xF000 |
 | `interrupts/` | `dos/` (INT 21h subdir: dispatch, console, file_ops, dir, find, memory, exec, misc), `bios.rs` (INT 10h/12h/15h/16h/1Ah/08h), `ems.rs` (INT 67h EMS 4.0) |
 | `loader/` | `mod.rs` (dispatch COM/EXE, `load_executable`, `load_executable_in_place`, PSP-хелперы, `init_sysvars`), `com_loader`, `exe_loader`, `exe_header`, `psp` |
-| `filesystem/` | Multi-drive filesystem (`mod.rs`: `FileSystem` core + LFN/attr layer; `types.rs`: `DiskDriver`, `DeviceKind`/`FileHandle`, `FoundFile`, `SearchHeader`/`SearchContext`; `path.rs`: DOS→host path resolution — `split`/`walk`/`walk_alias`/`LastComponent` + `resolve_device`; `device.rs`: handle I/O; `find.rs`: wildcard matching + 8.3 formatting + DTA search + `system_time_to_dos_datetime[_tz]`; `search.rs`: PATH/program-location search helpers; `attr.rs`: sidecar DOS-атрибутов и персистентных 8.3-алиасов LFN) |
+| `filesystem/` | Multi-drive filesystem (`mod.rs`: `FileSystem` core + LFN/attr layer; `types.rs`: `DiskDriver`, `DeviceKind`/`FileHandle`, `FoundFile`, `SearchHeader`/`SearchContext`; `path.rs`: DOS→host path resolution — `split`/`walk`/`walk_alias`/`LastComponent` + `resolve_device`; `device.rs`: handle I/O; `find/`: wildcard matching + 8.3 formatting + DTA search + `system_time_to_dos_datetime[_tz]` (`mod.rs` — FindFirst/FindNext, `wildcard.rs` — маски/атрибуты, `time.rs` — DOS-дата/время); `search.rs`: PATH/program-location search helpers; `attr.rs`: sidecar DOS-атрибутов и персистентных 8.3-алиасов LFN) |
 | `bat/runner/` | BAT-интерпретатор: `exec.rs` (run_batch/exec_line/run_command/run_external), `commands.rs` (встроенные команды), `resolve.rs` (resolve_command, PATH), `flow.rs` (Flow), `types.rs` (BatConfig/ShellState/PumpFn), `util.rs` |
-| `mcb.rs` | DOS Memory Control Block allocator (allocate/free/modify/coalesce) |
+| `mcb/` | DOS Memory Control Block allocator (`mod.rs` — MCB + сигнатуры; `chain.rs` — init_memory_map/dump_chain; `alloc.rs` — allocate/free/coalesce; `modify.rs` — modify; `query.rs` — max_available/max_available_at) |
 | `consts.rs` | Memory size constants (DOS_MEMORY_SIZE, MCB, MAX_MCB_SEGMENT) |
 
 #### Key Structures in `DosSystem`

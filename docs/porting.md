@@ -144,7 +144,7 @@ For INT 21h / AH=0Ah (used by most text programs):
 3. Handle: Enter → finalize, Backspace → delete last, Esc → clear, Ctrl+C → INT 23h
 4. Call `sys.suspend_for_key(0x21)` to wait for the next key
 
-`ConsoleInputState` in `system.rs` tracks: `active`, `buffer_seg`, `buffer_off`, `max_chars`, `current_count`.
+`ConsoleInputState` in `system/types.rs` tracks: `active`, `buffer_seg`, `buffer_off`, `max_chars`, `current_count`.
 
 ## EXEC (INT 21h/AH=4Bh) — дочерние процессы
 
@@ -159,7 +159,7 @@ For INT 21h / AH=0Ah (used by most text programs):
 For subsystems inside x86 (e.g. it's already there — the FPU):
 
 1. Create a subdirectory `crate/x86/src/fpu/` with `mod.rs` re-exporting public funcs
-2. Logic per file: `f80.rs` (value type), `arith.rs`, `convert.rs`, `state.rs`, `control.rs`, `esc.rs` (opcode dispatcher)
+2. Logic per file: `f80.rs` (value type), `arith/`, `convert/`, `state/`, `control.rs`, `esc/` (opcode dispatcher, per-D8..DF submodules)
 3. Wire into executor: for x87 ESC range (D8–DF) call `execute_esc(cpu, machine, opcode)` instead of a plain halt
 4. Termination/report: use `crate::stop::{halt, halt_modrm}`; diagnostics structs come from `emu_diag` (leaf crate)
 

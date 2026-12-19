@@ -11,7 +11,10 @@ crate/dos/src/filesystem/
 ├── types.rs    — DiskDriver, DeviceKind, FileHandle, FoundFile, SearchHeader, SearchContext
 ├── path.rs     — split / walk / walk_alias / LastComponent / resolve_device
 ├── device.rs   — открытие хендлов (диск/устройство), read/write/seek/close
-├── find.rs     — FindFirst/FindNext: шаблоны, DTA-хедер, 8.3-формат, DOS-дата/время
+├── find/
+│   ├── mod.rs     — FindFirst/FindNext: DTA-хедер, контексты поиска
+│   ├── wildcard.rs — шаблоны DOS (*/?) и маска атрибутов, 8.3-формат
+│   └── time.rs    — DOS-дата/время (системный календарь)
 ├── search.rs   — поиск по каталогам поиска (PATH / каталог программы)
 └── attr.rs     — sidecar fs_attr.toml: DOS-атрибуты + персистентные 8.3-алиасы LFN
 ```
@@ -125,7 +128,7 @@ LFN-диспетчер (AH=71h) поверх этого слоя — TODO: фа�
 
 ## Тесты
 
-- Юнит: `attr.rs` (4), `find.rs` (2), `device.rs` (3), `calendar.rs` (7), `loader/exe_header` —
+- Юнит: `attr.rs` (4), `find/tests.rs` (2), `device.rs` (3), `calendar.rs` (7), `loader/exe_header` —
   вместе с DOS-модулями, итого **33 юнит** на крейт.
 - Интеграционные (`crate/dos/tests/`, итого **42**): `path_test.rs` (7) — резолвер путей;
   `find_test.rs` (5) — шаблоны/атрибуты; `lfn_test.rs` (7) — алиасы/персистентность/невидимость

@@ -16,11 +16,35 @@ DOS-программы использовали FPU для вычислений 
 crate/x86/src/fpu/
 ├── mod.rs      — re-export'ы (F80, F80Class, операции arith/convert/state, execute_esc, константы CR0_*)
 ├── f80.rs      — 80-битный формат F80 (знак, экспонента, мантисса) + F80Class (NaN/Inf/Denorm/Zero/...)
-├── arith.rs    — распакованные арифметика/округление: add/sub/mul/div/sqrt, cmp/ftst, frndint
-├── convert.rs  — конверсия F80 ↔ i16/i32/i64/f32/f64/BCD (80-бит, 18 цифр)
-├── state.rs    — FpuState: CW/SW/TOP/Tag, стек из 8 F80, биты исключений
+├── arith/      — распакованные арифметика/округление:
+│   ├── mod.rs     — re-export'ы операций arith (обратно-совместимый путь `arith::add` и т.д.)
+│   ├── types.rs   — RoundingMode, ExceptionFlags, CmpResult
+│   ├── util.rs    — Unpacked/UnpackedKind, распаковка, сдвиги с GRS, round_pack/round_single
+│   ├── basic.rs   — add/sub/mul/div/sqrt, neg
+│   ├── cmp.rs     — cmp, ftst
+│   ├── integer.rs — round_to_integer (FRNDINT)
+│   └── tests.rs   — юнит-тесты арифметики (59)
+├── convert/     — конверсия F80 ↔ i16/i32/i64/f32/f64/BCD (80-бит, 18 цифр):
+│   ├── mod.rs     — re-export'ы API convert
+│   ├── util.rs    — Norm/normalize, round_shift, should_increment, from_u64_mag
+│   ├── int.rs     — from_i16/i32/i64, to_i16/i32/i64
+│   ├── float.rs   — from/to f32/f64 (+bits), overflow/nan-кодирование
+│   ├── bcd.rs     — from_bcd/to_bcd, BCD_DIGITS (18 цифр)
+│   └── tests.rs   — юнит-тесты конверсии (42)
+├── state/       — состояние x87:
+│   ├── mod.rs     — биты STAT_*/CTRL_* (12/6 + CTRL_DEFAULT), re-export'ы
+│   ├── tag.rs     — Tag (Valid/Zero/Special/Empty)
+│   ├── fpu.rs     — FpuState: CW/SW/TOP/Tag, стек из 8 F80, биты исключений
+│   └── tests.rs   — юнит-тесты состояния (19)
 ├── control.rs  — FNINIT/FSTCW/FSTSW/FLDCW/FCLEX/FFREE/... control-инструкции
-└── esc.rs      — execute_esc: диспетчер D8–DF, ModRM, #NM (CR0.EM/TS), unmasked-исключение
+└── esc/        — execute_esc: диспетчер D8–DF, ModRM, #NM (CR0.EM/TS), unmasked-исключение:
+    ├── mod.rs     — execute_esc (CR0.EM/TS → #NM), not_impl, константы CR0_*
+    ├── d8.rs      — FADD/FMUL/FCOM/FCOMP/FSUB/FSUBR/FDIV/FDIVR (m32/STi)
+    ├── d9.rs      — FLD/FST/FSTP m32, FLDCW/FNSTCW, FLD/FXCH/FCHS/FABS/FTST/FXAM/FLDPI.../FSQRT/FRNDINT
+    ├── dc.rs      — FADD/.../FCOMPP (m64/STi)
+    ├── dd.rs      — FLD/FST/FSTP m64, FFREE/FFREEP, FUCOM/FUCOMP/FUCOMPP, FNSTSW m16
+    ├── misc.rs    — DA/DB/DE/DF (заглушки, FNINIT, FNSTSW AX)
+    └── tests.rs   — юнит-тесты диспетчера (34)
 ```
 
 ## Формат F80 (`f80.rs`)
@@ -35,14 +59,14 @@ crate/x86/src/fpu/
 
 Хранится в двух полях: `sign_exp: u16` (знак + экспонента) и `mant: u64`. `F80Class` описывает класс значения: `Zero, Normal, Denormal, Inf, NaN, Unsupported`. NaN может быть quiet/signaling (бит 62).
 
-## Арифметика (`arith.rs`)
+## Арифметика (`arith/`)
 
 - Распаковка: `F80 → Unpacked` (знак + значащие биты + экспонента) — точный путь без потери точности.
 - Операции: `add`, `sub`, `mul`, `div`, `sqrt`, `round_to_integer` (FRNDINT), `neg`, `abs`, `cmp`, `ftst`.
 - Округление: `RoundingMode` из CW (NearestEven / Down / Up / Truncate), `round_single` → F80.
 - Исключения: `ExceptionFlags` (invalid, denormal, zero-divide, overflow, underflow, precision) — маппятся в биты SW (IE/DE/ZE/OE/UE/PE) и при незамаскированном бите CW → unmasked-exception halt.
 
-## Конверсия (`convert.rs`)
+## Конверсия (`convert/`)
 
 | Направление | Функции |
 |-------------|---------|
@@ -50,7 +74,7 @@ crate/x86/src/fpu/
 | Плавающие | `from_f32/f64`, `to_f32/f64` (+ битовые варианты) |
 | BCD | `from_bcd/to_bcd` (80-битный packed BCD, 18 цифр) — для FBLD/FBSTP |
 
-## Состояние (`state.rs`)
+## Состояние (`state/`)
 
 `FpuState`:
 - `control: u16` (CW): 4 бита округления, 6 бит масок исключений.
@@ -60,7 +84,7 @@ crate/x86/src/fpu/
 
 Доступ к ST(i) через `st(top)`, инкремент/декремент TOP, `tag_word()`. FPU-регистры адресуются относительно TOP (как в железе).
 
-## Диспетчер ESC (`esc.rs`)
+## Диспетчер ESC (`esc/`)
 
 `execute_esc(cpu, machine, opcode)` для D8–DF:
 
@@ -94,13 +118,13 @@ crate/x86/src/fpu/
 
 ## Тесты
 
-- Юнит-тесты в каждом модуле: `arith.rs` 59, `convert.rs` 42, `f80.rs` 12, `state.rs` 19, `control.rs` 4, `esc.rs` 34 (итого 170).
+- Юнит-тесты в каждом модуле: `arith/` 59, `convert/` 42, `f80.rs` 12, `state/` 19, `control.rs` 4, `esc/` 34 (итого 170).
 - DOS-программа `test/test_fpu.asm` — интеграционная проверка из DOS.
 
 ## Подключение новых x87-инструкций
 
 1. Работа с операндом — по месту (данные/арифметика/конверсия/состояние).
-2. Обработать кодировку в соответствующем `dispatch_XX` в `esc.rs`.
+2. Обработать кодировку в соответствующем `dispatch_XX` в `esc/` (`d8.rs`/`d9.rs`/`dc.rs`/`dd.rs`/`misc.rs`).
 3. Не оставлять «молчаливых» no-op: необработанные → `stop::halt_modrm(StopKind::FpuEsc)`.
 4. Добавить юнит-тест в соответствующий модуль `fpu/` + при необходимости тест-программу.
 5. Обновить `docs/x87-fpu.md` и `docs/x86.md`.
