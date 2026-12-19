@@ -1,9 +1,64 @@
 # ERRORS.md — Найденные ошибки и проблемные места
 
-> Проверка по состоянию кода на **13.12.2026** (ветка aibranch, коммит 92f19d1 «время»
-> + локальный фикс Б309 для INT 1Ch при парковке).
+> Проверка по состоянию кода на **19.12.2026** (ветка aibranch, коммит e200e15 «фикс»,
+> предшествующий 9452c41 «w6 close»). Период 13–19.12: IVT-трамплины/gate/IRET, FramePacer.
 > Пути и номера строк даны "как найдено" и могут сдвинуться при правках.
 > Реестр сквозной нумерации; свежие пункты нумеруются дальше от прошлых.
+
+## Новые замечания (19.12.2026)
+
+### Прерывания: IVT-трамплины + gate + настоящий IRET (T0.3.1…T0.3.3) — РЕШЕНО
+
+- **Файлы:** `crate/dos/src/ivt.rs` (Ver 4; стабы/`NATIVE_VECTORS`/`EXCEPTION_VECTORS`),
+  `crate/x86/src/instructions/system/interrupt.rs` (Ver 4; `push_frame`/`fault`),
+  `crate/dos/src/system.rs` (Ver 23; gate/`run_native_service`), `crate/bus/src/machine.rs`
+  (Ver 3; `exception_unhandled`), `crate/x86/src/cpu.rs` (Ver 11; `pending_interrupt` удалён).
+- **Что было:** нативные обработчики вызывались из `step()` через
+  `handle_software_interrupt()`/`pending_interrupt` БЕЗ кадра (разные пути для
+  INT n и нативных сервисов); «внутренний» определялся по `CS=0xF000`; ожидание
+  клавиши — Rust-idle-цикл в `step_frame` с re-dispatch; цепочка 1Ch делалась
+  far-коллом вручную с guard'ом на парковку (Б309); INT1 — halt-заглушка (Б16);
+  неперехваченное исключение — «тихий» возврат/цикл.
+- **Что стало (закрытые пункты):**
+  - **T0.3.1–T0.3.3/Q231=B** — IVT трамплины `F000:0200..05FF` реальными
+    инструкциями; INT n всегда кладёт настоящий кадр (`push_frame`, R11);
+    нативный сервис исполняется по gate (CS:IP == вход стаба); возврат — настоящий
+    IRET. `pending_interrupt` удалён.
+  - **Q235=B** — статус-флаги результата пишутся в образ кадра (`run_native_service`),
+    IF/TF/DF/IOPL — из исходного кадра.
+  - **Q232=B/Q236=A** — неперехваченное исключение → `StopKind::ExceptionUnhandled`
+    (отчёт вместо тихого IRET/цикла); `Machine::exception_unhandled()`.
+  - **Б16/T0.3.5** — INT1 (0xF1) — настоящий debug trap (`software_interrupt(1)`),
+    прежний halt-stub закрыт; ignored-тест переведён в нормальный
+    (`int1_delivers_debug_trap`).
+  - **Б313** — цепочка 1Ch из 08h — стаб-инструкцией `int 1Ch` (ровно один тик).
+  - **Q234=B** — ожидание клавиши — реальный цикл `sti;hlt;jmp -4` в стабе 16h;
+    `suspended: Option<u8>`, Rust-ветка suspend в `step_frame` удалена (закрыт и
+    прежний «Б309 guard» как отдельный механизм — в HLT стаба guest-обработчик
+    1Ch не может бежать сам по себе).
+- **Тесты:** `ivt.rs` 8 юнит, `system.rs` юнит 13→24 (кадр/IRET/CF-патч/chain 1Ch/
+  ожидание 16h/исключения), `system_test.rs` — INT1.
+
+### Хост-цикл: FramePacer (`emu_host`, T0.1.8) — РЕШЕНО
+
+- **Файлы:** `crate/emu_host/` (новый крейт, юнит-тесты 5), `src/app.rs` (Ver 25),
+  `crate/dos/src/bat/runner/flow.rs` (Ver 4), `Cargo.toml` (root Ver 8).
+- **Что было:** троттлинг — `window.set_target_fps()` (minifb) + 10ms-`thread::sleep`
+  при ожидании клавиши; хост-FPS не синхронизирован с бюджетом тактов.
+- **Что стало:** `FramePacer::wait()` раз в конце итерации хост-цикла (жёсткая
+  сетка дедлайнов, догон до `MAX_LAG_FRAMES=4`, сброс при паузе хоста).
+  Единственное легальное применение `Instant` (P4); `DosSystem` о крейте не знает.
+
+### Новые lint-замечания (к уже открытым #47–#50)
+
+Вывод `cargo clippy --workspace` (19.12.2026) всё ещё не чист. Количество по
+классам: `collapsible_if` ≈19, `manual div_ceil` ≈6, `manual is_multiple_of` ≈5,
+`too_many_arguments` ≈6, `needless`-касты ≈7, `identical/неэффективные операции` ≈6,
+`useless format width` ≈3, `manual Range::contains` ≈5, «if можно через while let» 1,
+неиспользуемые `machine`/`addr`/`dh`/`mut` в fpu/modrm/render, `Default for Keyboard`
+не реализован, а также new: **unused workspace dependency `toml`/`serde_json`
+в корневом Cargo.toml** (объявлены в workspace.dependencies, но крейты их тянут
+сами). Внутренние места сдвинулись — см. #49/#50 и поиск по коду.
 
 ## Новые замечания (13.12.2026)
 
@@ -215,10 +270,11 @@
 
 ### 46. Ignored-тесты x86 «WRONG-BEHAVIOR / NOT-FIXED»
 
-- **Файлы:** `crate/x86/tests/` — alu 1, group 1, stack 1, system 2 = **5 ignored**
-- Б13/T2.1.3 `arpl_in_real_mode_should_ud`; Б16/T0.3.5 `int1_halts_explicitly`;
-  Б203/T2.2.2 `das_*`; T0.3.7 `pop_rm_invalid_reg_should_ud`.
-- Все осознанные; регрессию не ломают.
+- **Файлы:** `crate/x86/tests/` — alu 1, group 2, stack 1 = **4 ignored**
+- Б13/T2.1.3 `arpl_in_real_mode_should_ud`; T0.3.7 `fe_ff_invalid_encodings_should_ud`
+  (FE /2, FF /7) и `pop_rm_invalid_reg_should_ud` (8F /1); Б203/T2.2.2 `das_*`.
+- Все осознанные; регрессию не ломают. **Б16 (INT1)** закрыт 19.12 — переведён
+  в нормальный тест `int1_delivers_debug_trap`.
 
 ### 47–50. Lint-замечания (новые, 13.12.2026)
 
@@ -231,7 +287,8 @@ style-warnings в x86 (modrm/fpu/esc) и bus (render). Плюс старые cli
 
 - **#28** — 6 крейтов JVM/NES/SNES/MegaDrive/Saturn/Dreamcast — заглушки.
 - **#31** — BSF/BSR (0F BC/BD) и IMUL 0F AF отсутствуют (→ `StopKind::Opcode0F`);
-  INT1 (0xF1) — halt-stub (не #DB, см. #46); WAIT (0x9B) — no-op.
+  WAIT (0x9B) — no-op. INT1 (0xF1) 19.12.2026 РЕАЛИЗОВАН как debug trap
+  (`software_interrupt`→IVT[1]) — из этого пункта удалён.
 - **#33** — EXEC: Entry-регистры ребёнка (AX..BP) не обнуляются (флаги — IF|0x02,
   TF/DF сброшены ч/з `init_program_flags`). `loader/mod.rs::finalize_child_context`.
 - **#34** — `test/testexec.asm:20-23` `PB_ENV DW 0,0` — нестандартный 8-байтовый
@@ -239,16 +296,16 @@ style-warnings в x86 (modrm/fpu/esc) и bus (render). Плюс старые cli
 - **#35** — EXE: `e_maxep` парсится, но не влияет на распределение
   (`exe_loader.rs:103,268`).
 
-## Итог (13.12.2026)
+## Итог (19.12.2026)
 
 | Категория | Кол-во |
 |-----------|--------|
 | CRITICAL | 0 (было 2; RCL/RCR и SHLD/SHRD закрыты) |
-| HIGH | 2 (#3 bounds, #7 Peripheral) — было 4; закрыты #4 PIC и #6 дата |
+| HIGH | 2 (#3 bounds, #7 Peripheral) — было 4; закрыты #4 PIC, #6 дата, Б16 INT1 |
 | MEDIUM | 7 (#10, #11, #12, #13, #15, #41, #43) |
-| LOW | #17, #18, #22, #30, #36, #42, #44, #45, #46 + lint #23–#27 и новые #47–#50 |
+| LOW | #17, #18, #22, #30, #36, #42, #44, #45, #46 + lint #23–#27 и новые (#47–#50 + классы 19.12) |
 | Актуальные из старого | #28, #31, #33, #34, #35 |
-| Закрыто в период 30.11–13.12 | #4, #5, #6, #9, #20, #37 (+ RDTSC Б14, INT 1Ah, calendar Q200) |
-| Тестов падает (workspace) | 0 (451 passed; +5 ignored WRONG-BEHAVIOR в x86) |
-| Тестов по крейтам | x86 212 юнит + 69 инт (+5 ign); dos 33 юнит + 42 инт; bus 27; emu_config 28; emu_diag 5; bin 35 |
-| clippy | не чист (стиль + unused deps, см. #47–#50) |
+| Закрыто в период 13–19.12 | **Б16 INT1, T0.3.x трамплины/gate/IRET, FramePacer** (+ ранее #4, #5, #6, #9, #20, #37, RDTSC Б14, INT 1Ah, calendar Q200) |
+| Тестов падает (workspace) | 0 (468 passed; +4 ignored WRONG-BEHAVIOR в x86) |
+| Тестов по крейтам | x86 212 юнит + 70 инт (+4 ign); dos 44 юнит + 42 инт; bus 27; emu_config 28; emu_diag 5; emu_host 5; bin 35 |
+| clippy | не чист (стиль + unused deps, см. #47–#50 и классы 19.12) |

@@ -8,11 +8,15 @@ rusn_dos спроектирован как **модульный мультиси
 2. **Модульность через трейты**: `Cpu`, `Machine`, `Peripheral`, `Display` — абстракции для замены компонентов
 3. **Zero-cost абстракции**: `NullTracer` оптимизируется компилятором, `#[inline(always)]` на критических путях
 4. **DOS как слой, а не ядро**: DOS обёртка (DosSystem) связывает CPU + шину + файловую систему, но не встроена в CPU
-5. **Неблокирующий ввод через re-dispatch**: При suspend сохраняется только вектор; при появлении клавиши прерывание re-dispatches, а не перематывает стек. Ожидание — настоящий idle-HLT (время идёт, guest-код нет, Q219=B); ненативные IRQ при парковке откладываются (Б309)
-6. **Окружение DOS как конфигурация**: `EnvironmentConfig` (PATH/COMSPEC/PROMPT) живёт в `emu_config` и строится в PSP, а не хардкодится в загрузчике. Ключи нормализуются к верхнему регистру, `get()` регистронезависим, коллизии разрешаются детерминированно (Б269/Б271, Q144=A).
+5. **Нативный сервис — только через настоящий кадр**: INT n ВСЕГДА кладёт кадр
+   (`push_frame`, R11); нативный сервис запускается по адресу трамплина (gate,
+   Q231=B), статус-флаги результата пишутся в образ кадра (Q235=B), возврат —
+   настоящий IRET. Неперехваченное исключение → отчёт `StopKind::ExceptionUnhandled`
+   (Q232=B/Q236=A). См. `docs/interrupts.md`
+6. **Окружение DOS как конфигурация**: `EnvironmentConfig` (PATH/COMSPEC/PROMPT) живёт в `emu_config` и строится в PSP, а не хардкодится в загрузчике. Ключи нормализуются к верхнему регистру, `get()` регистронезависим, коллизии разрешаются детерминированно (Б269/Б271, Q144=A)
 7. **Единый отчёт об остановке**: фатальная остановка — `x86::stop::{build,finish,halt,halt_modrm}`, данные — `emu_diag::StopReport` (regs/prefixes/modrm/fpu/port/dos), формат — текст или JSON. Никакой ручной halt-логики на местах. Слои дополняют отчёт своими полями (x86 — регистры/FPU, dos — PSP/AH, bus — порт)
 8. **Лист-крейт диагностики**: `emu_diag` не знает про CPU/шину/DOS — только сериализуемые структуры и форматы; используется и x86, и dos, и будущими системами
-9. **Время — производная от тактов CPU (P4)**: эмулятор не использует host-время внутри модели. `timing::instruction_cycles()` → `Machine::add_cycles(n)` → PIT-тики (1.193182 МГц) → IRQ0 → PIC → IVT; goстовые часы = эпоха + `cycles/hz` (детерминированный режим) или host-время (`[time] deterministic=false`). Eдиный календарь `dos::calendar` (Hinnant, кламп 1980..2107). См. `docs/timing.md`.
+9. **Время — производная от тактов CPU (P4)**: эмулятор не использует host-время внутри модели. `timing::instruction_cycles()` → `Machine::add_cycles(n)` → PIT-тики (1.193182 МГц) → IRQ0 → PIC → IVT; гостевые часы = эпоха + `cycles/hz` (детерминированный режим) или host-время (`[time] deterministic=false`). Единый календарь `dos::calendar` (Hinnant, кламп 1980..2107). См. `docs/timing.md`. Host-`Instant` допускается ТОЛЬКО в `emu_host::FramePacer` (кадрирование хост-цикла, T0.1.8) — `DosSystem` о нём не знает.
 
 ## Ключевые архитектурные решения
 
@@ -37,23 +41,41 @@ X86Cpu::step(&mut self, machine: &mut dyn Machine)
          (реализует Machine через Motherboard)
                │
                ▼
-         handle_software_interrupt → is_internal (CS=0xF000)
-         Если да — pending_interrupt = Some(vector)
+         DosSystem::step() — GATE (до выборки инструкции):
+         CS:IP == вход стаба нативного вектора (F000:stub_ip(v))
+         → run_native_service(v) = dispatch + патч статус-флагов в кадре
                │
                ▼
-         DosSystem::step() забирает pending_interrupt
-         и вызывает dispatch(vector)
+         cpu.step() — CPU исполняет стаб (90/CF, CD 1C, FB F4 EB FC)
+         и снимает кадр настоящим IRET
 ```
 
-### 3. Suspend/Resume для неблокирующего I/O
+CPU не знает раскладку IVT: «нативно или нет» отвечает сам стаб (адрес входа),
+а «исключение не перехвачено» — `Machine::exception_unhandled()` (Q236=A).
 
-Проблема: INT 21h/AH=01h должен ждать нажатия клавиши, но эмулятор не может блокироваться (в графическом режиме нужно обновлять экран и опрашивать окно).
+### 3. Неблокирующий ввод (INT 16h)
 
-Решение: Механизм re-dispatch — `SuspendedCall` сохраняет только вектор прерывания (поля CS:IP:SP:SS:flags не используются). Основной цикл `step_frame()` при обнаружении `suspended` прокручивает idle-кванты (время идёт через тот же путь, что и `sti; hlt`, Q219=B), вызывает `pump_events()` для обновления окна, опрашивает клавиатуру и рендерит dirty-кадры. При появлении клавиши прерывание вызывается заново через `dispatch(vector)`. Во время ожидания обслуживаются только **нативные** векторы (тик BDA/EOI); ненативные IRQ остаются в IRR PIC и доходят после `resume()` (Б309).
+Проблема: INT 21h/AH=01h (и INT 16h/AH=00h) должен ждать нажатия клавиши, но эмулятор не может блокироваться (в графическом режиме нужно обновлять экран и опрашивать окно).
 
-### 4. Внутренние vs внешние прерывания
+Решение (19.12.2026, Q234=B): ожидание — **реальный гостевой цикл в стабе INT 16h**
+(`F000:0258`: `sti; hlt; jmp $-4`). `handle_int16` при пустом буфере НЕ завершает
+сервис: `suspend_for_key(0x16)` помечает `suspended: Option<u8>`, IP остаётся на
+входе стаба; CPU исполняет `hlt` (время идёт тактами, IRQ0 будит), затем `jmp -4`
+снова на вход — gate снова вызывает нативную проверку буфера. Клавиша появилась →
+сервис завершается (`suspended=None`), IP → `ivt::IRET_EPILOGUE` (`F000:00FE`,
+общий `iret`), кадр снят — гость получил AX. В `step_frame()` нет отдельной ветки
+suspend: окно/клавиатура опрашиваются каждые 256 шагов, рендер — по dirty.
+Host-цикл кадрируется `emu_host::FramePacer` (T0.1.8).
 
-IVT вектора с CS=0xF000 считаются внутренними — их обработчики живут в Rust коде (`interrupts/mod.rs`). Вектора с CS≠0xF000 — это установленные программой обработчики, CPU прыгает на них через far call.
+### 4. Нативные vs внешние прерывания, трамплины
+
+Все 256 векторов IVT по умолчанию указывают на свои 4-байтовые стабы в
+`F000:0200..F000:05FF` — **реальные инструкции** (`90 90 90 CF`; у 08h —
+`CD 1C 90 CF` — цепочка 1Ch; у 16h — `FB F4 EB FC` — цикл ожидания). INT n всегда
+кладёт кадр (`push_frame`). Нативный вектор распознаётся по адресу (CS,IP) == входу
+стаба (`ivt::native_vector_at`), а не по «CS=0xF000». Гость, перехвативший вектор
+через INT 21h/AH=25h, получает настоящий переход на свой код. Паритет таблицы
+`NATIVE_VECTORS` с ветками `interrupts::dispatch` закреплён тестом (Q230=A).
 
 ### 5. BAT-интерпретатор как оболочка (вариант B)
 
@@ -122,6 +144,20 @@ DOS-программы ждут 8.3-имена и DOS-атрибуты, а хо�
 - Так формат и источник ошибок едины для CLI и GUI (не дублируется детект формата).
 - См. `docs/config.md`, а также `-w d:\` может переключать текущий диск (Б272, `apply_workdir`).
 
+### 12. Прерывания/исключения: трамплины, gate, кадр (T0.3.x, 19.12.2026)
+
+Полная схема — `docs/interrupts.md`. Ключевое:
+
+- IVT: 256 векторов → 4-байтовые стабы `F000:0200..05FF` (реальные инструкции);
+  INT n всегда кладёт кадр (`push_frame`); IRET возвращает из сервиса.
+- Gate: `DosSystem::step()` исполняет нативный сервис, когда CS:IP == входу стаба
+  (`ivt::native_vector_at`), ДО выборки инструкции; флаги результата — в кадр (Q235=B).
+- Таблицы `NATIVE_VECTORS` (12) / `EXCEPTION_VECTORS` (7) — единственные владельцы
+  «нативно/исключение» (Q230=A/Q236=A); паритет с dispatch закреплён тестом.
+- Неперехваченное исключение → `StopKind::ExceptionUnhandled`; `Machine::
+  exception_unhandled()` (заменил `handle_software_interrupt`).
+- Хост-цикл: `emu_host::FramePacer` (T0.1.8) — единственное легальное `Instant` (P4).
+
 ## Поток выполнения
 
 ```
@@ -152,15 +188,17 @@ main()
   │     loader::load_executable(program, cpu, machine_cfg, time, environment, args)
   │     монтирование дисков, set_search_path_from_env(PATH), setup_program_directory()
   │     init_stdin_bridge() — RawTerminal (crossterm raw-mode, если не --no-stdin-keys)
+  │     FramePacer::new(fps)                       (emu_host, T0.1.8)
   │     Цикл: step_frame(display)
   │           ├── пока cycles-старт < frame_cycles (cpu_hz/fps)
-  │           ├── suspended → idle-квант + pump_events + poll_keys + native IRQ0→BDA
-  │           ├── step() → execute opcode (+cycles через timing)
-  │           ├── pending_interrupt → dispatch; иначе PIC-арбитраж → IRQ0→INT 08h
+  │           ├── step() → gate (CS:IP == вход стаба?) → run_native_service
+  │           │           → cpu.step() (опкод + такты timing)
+  │           │           → PIC-арбитраж INTR → acknowledge → raise_interrupt=push_frame
   │           ├── exec_request? → process_manager.start_child() (EXEC внутри DOS-программы)
   │           ├── is_stopped()/program_terminated + parent_stack → finish_child()
   │           ├── Опрос клавиатуры каждые 256 шагов
   │           └── Рендер при VRAM dirty (после цикла, не посередине)
+  │     pacer.wait()                               (один раз за итерацию хост-цикла)
   └── process::exit(код программы) — после выхода из run_main() (RAII-гарды отработали)
 ```
 
@@ -173,7 +211,6 @@ PrefixState       — has_address_size, has_operand_size, has_rep, segment_overr
 gdtr/idtr         — limit + base (для LGDT/LIDT/SGDT/SIDT); начальные лимиты = 0xFFFF
 cr0               — для MOV CR0/CR3, #NM FPU (EM/TS/MP)
 fpu               — FpuState (CW/SW/TOP/Tag, стек F80)
-pending_interrupt — для обработки внутренних SWI
 inhibit_interrupts / intr_shadow_arm — подавление прерываний на следующую инструкцию (STI/MOV SS/POP SS)
 idle_hlt          — HLT при IF=1: время идёт (IDLE_CYCLES/шаг), инструкции не выбираются (T0.2.4)
 rep_restart       — перезапуск REP-итерации (EIP в начало строки, одна итерация за step)
@@ -182,6 +219,10 @@ instruction_bytes — сбор байтов для трассировки
 instruction_start_cs/ip — начало инструкции (для StopReport)
 stop              — Option<StopReport> (последняя фатальная остановка)
 ```
+
+> `pending_interrupt` удалён (19.12.2026): нативный сервис никак не «забирается»
+> из step() — он исполняется по gate-адресу стаба с настоящим кадром (R11,
+> см. docs/interrupts.md).
 
 ### StopReport (emu_diag)
 ```
@@ -224,7 +265,7 @@ frame_cycles: u64               — бюджет кадра в тактах (cpu
 clock_base_secs: i64            — эпоха гостевых часов (base_date или время хоста)
 machine_config / time_config    — MachineConfig + TimeConfig (deterministic/fps/base_date)
 dta_segment/offset              — Disk Transfer Area
-suspended: Option<SuspendedCall> — ожидание клавиши (idle-HLT)
+suspended: Option<u8>           — ожидание клавиши (вектор; реальный цикл в стабе 16h, Q234=B)
 console_input: ConsoleInputState — AH=0Ah буферизованный ввод
 exit_code: u8                   — код выхода программы
 program_terminated: bool        — флаг завершения (INT 20h/AH=4Ch)

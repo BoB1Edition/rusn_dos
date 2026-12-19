@@ -7,7 +7,7 @@
 - `[x]` — готово
 - `[!]` — требует исправления/переписывания
 
-## 0.5. Время и таймеры (T0.1.x) — статус на 13.12.2026
+## 0.5. Время и таймеры (T0.1.x) — статус на 19.12.2026
 
 - `[x]` Стоимость инструкции — `crate/x86/src/timing.rs` (T0.1.1): база 4 такта +
   префиксы (66/67/seg/REP/LOCK); детерминированная, без host-времени (P4)
@@ -24,11 +24,32 @@
   host-время (`time.deterministic`); INT 21h/2Ah/2Ch на общем тракте (Q198/Q200)
 - `[x]` Единый календарь `crate/dos/src/calendar.rs` (Q200=A; Hinnant,
   кламп 1980..2107, `parse_date`, TZ-сдвиг)
+- `[x]` Хост-кадрирование — `emu_host::FramePacer` (T0.1.8, 17.12): жёсткая сетка
+  дедлайнов из `[time] fps`, догон `MAX_LAG_FRAMES=4`, сброс сетки; применяется в
+  `App::run*` и BAT-`child_loop`; единственное легальное `Instant` (P4)
 - `[x]` BDA-часы: INT 08h (BDA 0x046C + midnight + 1Ch-цепочка + EOI),
   INT 1Ah/00h и /01h (read/set BDA), RDTSC = счётчик машины (Б14)
 - `[ ]` Точные таблицы тактов по моделям (T0.1.7, после T2.0) — сейчас грубые
 - `[ ]` RTC (MC146818) — CMOS RAM, порты 0x70/0x71
-- `[ ]` Бенчмарки горячих путей (add_cycles/timing) — пока только юнит-тесты
+- `[ ]` Бенчмарки горячих путей (add_cycles/timing/pacer) — пока только юнит-тесты
+
+## 0.55. Прерывания: трамплины IVT, gate, IRET-механика (T0.3.x) — статус на 19.12.2026
+
+- `[x]` IVT-трамплины (T0.3.1): стабы `F000:0200..05FF` (4 байта × 256) реальными
+  инструкциями (`90 90 90 CF`; 08h = `CD 1C 90 CF` — цепочка 1Ch, Б313;
+  16h = `FB F4 EB FC` — цикл ожидания клавиши, Q234=B); IRET-эпилог `F000:00FE`
+- `[x]` `NATIVE_VECTORS`/`EXCEPTION_VECTORS` (T0.3.2, Q230=A/Q236=A):
+  таблицы-единственный владелец «нативно/исключение»; паритет с `dispatch`
+  закреплён тестом
+- `[x]` INT n → настоящий кадр (T0.3.3, Q231=B, R11 `push_frame`); нативные
+  сервисы по gate (CS:IP == вход стаба); патч статус-флагов в кадре (Q235=B);
+  возврат — настоящий IRET
+- `[x]` Неперехваченное исключение → `StopKind::ExceptionUnhandled` (Q232=B);
+  `Machine::exception_unhandled()` вместо `handle_software_interrupt`;
+  `X86Cpu.pending_interrupt` удалён
+- `[x]` INT1 (0xF1) — debug trap через IVT[1] (закрыт Б16/T0.3.5)
+- `[ ]` INT 13h — BIOS disk services (CHS/LBA) — кандидат на следующий вектор
+- `[ ]` Полноценные таблицы фаз IRQ-последовательности (задел на защищённый режим)
 
 ## 1. Ядро x86 — Исправление ошибок
 
@@ -41,11 +62,14 @@
 - `[x]` REP-строки — переработка (`str_ops.rs`, `restart_after_iteration`, REP-счётчик CX/ECX)
 - `[x]` RDTSC (0F 31) — возвращает счётчик машины (Б14)
 - `[x]` HLT — idle-HLT (время идёт) vs фатальный стоп при IF=0 (T0.2.4)
+- `[x]` INT1 (0xF1) — debug trap: настоящий кадр + переход по IVT[1] (19.12.2026,
+  закрыт Б16/T0.3.5; тест `int1_delivers_debug_trap`)
 - `[ ]` BSF (0F BC) / BSR (0F BD) — НЕ реализованы (halt `StopKind::Opcode0F`)
 - `[ ]` IMUL двухоперандный (0F AF) — НЕ реализован (есть 3-операндные 69/6B)
-- `[!]` INT1 (0xF1) — заглушка (`halted`), должен быть #DB (ignored Б16/T0.3.5)
 - `[!]` WAIT (0x9B) — no-op, не эмулирует FSTSW/#MF (ERRORS.md #31)
 - `[!]` ARPL в real mode — должен #UD (ignored Б13/T2.1.3)
+- `[!]` Невалидные кодировки групп (8F /1, FE /2, FF /7) — должны #UD через
+  `fault()` (ignored T0.3.7, ERRORS.md #46)
 
 ## 2. Флаги — Проверка и доработка
 
@@ -69,7 +93,8 @@
   30h/33h/35h/38h/3Bh/3Ch/3Dh/3Eh/3Fh/40h/41h/42h/43h/44h(AL=00)/47h/48h-4Ah(MCB)/
   4B00h/4Ch/4Dh/4Eh/4Fh/50h/51h/52h/57h/62h
 - `[x]` INT 10h: AH=00h/01h/02h/03h/05h(стр.0)/06h/07h/08h/09h/0Ah/0Eh/0Fh/12h
-- `[x]` INT 16h: 00h/01h/02h (suspend/resume)
+- `[x]` INT 16h: 00h/10h (ожидание — реальный цикл в стабе 16h, Q234=B),
+  01h/11h (проверка), 02h/12h (shift flags)
 - `[x]` INT 1Ah — настоящие часы: 00h (read BDA), 01h (set BDA) (13.12.2026)
 - `[~]` INT 21h / AH=71h — LFN: файловый слой готов, диспетчер не подключён
 - `[ ]` INT 21h / AH=39h — MKDIR
@@ -191,11 +216,11 @@
 ## 10. Рефакторинг — Разбивка файлов на модули
 
 - `[x]` alu/, mov/, system/ (x86); dos/ (interrupts); filesystem/, loader/, bat/runner/;
-  process.rs; stop.rs; video/; fpu/; calendar.rs (новый, 13.12)
+  process.rs; stop.rs; video/; fpu/; calendar.rs (13.12); ivt.rs (трамплины, 19.12)
 - `[ ]` `shift.rs` — подкаталог при разрастании
 - `[ ]` `control.rs` (x86) — подкаталог
-- `[ ]` `system.rs` (dos, 894 стр.) — god object, частями выносить (тайминг уже
-  вынесен в calendar/timing; Дальше — по мере)
+- `[ ]` `system.rs` (dos, ~867 стр.) — god object, частями выносить (тайминг уже
+  вынесен в calendar/timing; прерывания — в ivt.rs; Дальше — по мере)
 - `[ ]` group.rs — убрать дубли read16/write16 (ERRORS.md #12)
 
 ## 11. Сборка и CI
@@ -204,11 +229,11 @@
 - `[ ]` GitHub Actions — build + test + lint (rustfmt + clippy)
 - `[ ]` Fuzz-тестирование декодера ModRM и опкодов
 - `[ ]` Интеграционные тесты через test.sh в CI
-- `[x]` Тесты DOS-крейта: 42 интеграционных + 33 юнит (вкл. fs_config_test 3)
-- `[x]` Тесты x86: 69 интеграционных + 212 юнит (вкл. cycles_test 5) (+5 ignored)
+- `[x]` Тесты DOS-крейта: 42 интеграционных + 44 юнит (вкл. system 24, ivt 8, calendar 7)
+- `[x]` Тесты x86: 70 интеграционных + 212 юнит (вкл. cycles_test 5) (+4 ignored)
 - `[x]` Тесты bus: 27 юнит (PIC 11, PIT 9, Motherboard 3, остальное) — был 0
-- `[x]` Тесты emu_config: 28 юнит; bin rusn_dos: 35
-- `[ ]` Чистый clippy (ERRORS.md #23–#27, #47–#50)
+- `[x]` Тесты emu_config: 28 юнит; bin rusn_dos: 35; emu_host: 5 (FramePacer)
+- `[ ]` Чистый clippy (ERRORS.md #23–#27, #47–#50 и классы 19.12)
 
 ## 12. Документация
 
@@ -216,7 +241,8 @@
   MEMORIES.md, STATUS.md, ALFA/BETA/PREALFA.md, CHANGELOG.md
 - `[x]` docs/: architecture, x86, x87-fpu, diagnostics, bus, dos-api, filesystem,
   build, config, porting
-- `[x]` docs/timing.md — модель времени/тактов (новый, 13.12.2026)
-- `[x]` docs/testing.md — организация тестов (новый, 13.12.2026)
+- `[x]` docs/timing.md — модель времени/тактов (13.12.2026)
+- `[x]` docs/testing.md — организация тестов (13.12.2026)
+- `[x]` docs/interrupts.md — IVT-трамплины/gate/IRET (новый, 19.12.2026)
 - `[ ]` docs/roadmap.md — если GOALS/TODO станут слишком объёмными (задел)
 - `[ ]` Сверка: grep-скрипт на синхронность docs/* с кодом (метрика GOALS)

@@ -11,11 +11,12 @@ rusn_dos — это мультисистемный эмулятор, напис�
 - **Long Filenames (8.3-алиасы)**: длинные имена хоста представляются гостю как персистентные короткие имена (`LONGFI~1.TXT`), алиасы и DOS-атрибуты файлов (AH=43h) хранятся в sidecar `<mount>/fs_attr.toml`; открытие/поиск по алиасу разрешает реальный файл. Файловый слой LFN готов; INT 21h/AH=71h (диспетчер) — нет (см. [docs/filesystem.md](docs/filesystem.md))
 - **BAT-интерпретатор**: `.BAT`/`.CMD` уровня COMMAND.COM — echo, cd/cls/goto (вперёд и назад), `if errorlevel N`, `if exist`, set, pause, call, exit, rem, смена диска, раскрытие `%1`–`%9` и `%VAR%`, глубина вложенности через `--max-call-depth`; разбит на модули `bat/runner/{exec,commands,resolve,flow,types,util}`
 - **EXEC**: INT 21h/AH=4Bh/AL=00 (запуск дочерних процессов из DOS-программ) + AH=4Dh (код возврата); жизнь ребёнка — `ProcessManager` в `crate/dos/src/process.rs` (`start_child`/`finish_child`, `ParentSnapshot`, тracer ребёнка в `logopcode_<имя>.txt`); регистры ребёнка (AX/BX/CX/DX/SI/DI/BP) не обнуляются — см. ERRORS.md #33
-- **BIOS**: INT 10h (AH=00h–0Fh, 12h: видеорежимы, курсор, скроллинг, вывод символов, альтернативные функции), INT 16h (клавиатура), INT 15h (A20, расширенная память), INT 1Ah (BDA-часы: AH=00h read / AH=01h set), INT 08h/1Ch (таймер: BDA-тики 0x046C, цепочка INT 1Ch, EOI через PIC)
-- **Время/таймеры** (см. [docs/timing.md](docs/timing.md)): такты CPU `cycles`/`add_cycles` (Motherboard) → **PIT 8254** (полная эмуляция: каналы, режимы 0–5, latch, фронт IRQ0) → **PIC 8259A ×2** (каскад, ICW/OCW, EOI, приоритеты, spurious IRQ7) → IVT. Гостовые часы (INT 21h/2Ah-2Ch) — детерминированный режим (`[time] deterministic/fps/base_date`) или host-время; единый календарь `dos::calendar` (1980..2107, Hinnant)
+- **BIOS**: INT 10h (AH=00h–0Fh, 12h: видеорежимы, курсор, скроллинг, вывод символов, альтернативные функции), INT 16h (клавиатура), INT 15h (A20, расширенная память), INT 1Ah (BDA-часы: AH=00h read / AH=01h set), INT 08h/1Ch (таймер: BDA-тики 0x046C, цепочка INT 1Ch настоящей инструкцией, EOI через PIC)
+- **Прерывания** (см. [docs/interrupts.md](docs/interrupts.md)): IVT-трамплины `F000:0200..05FF` реальными инструкциями (256 стабов), INT n всегда кладёт настоящий кадр (`push_frame`), нативные сервисы исполняются по gate (CS:IP == вход стаба), статус-флаги результата пишутся в кадр (Q235=B), возврат — настоящий IRET; неперехваченное исключение → `StopReport::ExceptionUnhandled`; INT1 (0xF1) — debug trap
+- **Время/таймеры** (см. [docs/timing.md](docs/timing.md)): такты CPU `cycles`/`add_cycles` (Motherboard) → **PIT 8254** (полная эмуляция: каналы, режимы 0–5, latch, фронт IRQ0) → **PIC 8259A ×2** (каскад, ICW/OCW, EOI, приоритеты, spurious IRQ7) → IVT. Гостовые часы (INT 21h/2Ah-2Ch) — детерминированный режим (`[time] deterministic/fps/base_date`) или host-время; единый календарь `dos::calendar` (1980..2107, Hinnant); хост-кадрирование — `emu_host::FramePacer` (жёсткая сетка дедлайнов FPS, единственное легальное применение `Instant`)
 - **EMS 4.0**: INT 67h (выделение/освобождение/маппинг страниц)
 - **VGA**: Текстовый режим 80x25, Mode 13h (320x200x8), планарные режимы 0Dh/0Eh/10h/12h (16 цветов), DAC 18-bit палитра (256 цветов), VGA sequencer + graphics controller + CRTC + attribute controller, VBE (VESA BIOS Extensions: 640x480x256 / 800x600x256 / 1024x768x256 / 24-bit), порты 0x3C0-0x3DA, Input Status 1 (retrace timing), attribute flip-flop, рендеринг через minifb
-- **Клавиатура**: 8042, Set 1 scancodes, буфер BIOS, prev_keys (только новые нажатия), suspend/resume (re-dispatch) для неблокирующего ввода
+- **Клавиатура**: 8042, Set 1 scancodes, буфер BIOS, prev_keys (только новые нажатия), неблокирующий ввод через стаб INT 16h (`sti; hlt; jmp $-4` — ожидание реальным гостевым циклом)
 - **Окружение DOS**: переменные PATH/COMSPEC/PROMPT из `[environment]` в config.toml (или JSON-конфиге), блок окружения строится в PSP при загрузке; ключи нормализуются (регистронезависимый `get()`, детерминизм коллизий)
 - **Конфигурация**: собственный загрузчик `emu_config::load` (вместо крейта `config`) — формат определяется по содержимому (JSON/TOML, Б99), типизованные ошибки `ConfigError`, `deny_unknown_fields` и валидация значений; явный `-c FILE` (отсутствие/битость — фатально), без `-c` — `config.toml`, при его отсутствии — дефолты; `-w d:\` переключает текущий диск (Б272); секции `[time]` (deterministic/fps/base_date), `[filesystem]` (open_search, tz_offset_minutes, attr_store), `[interrupts]` (базы PIC фиксированы 08h/70h)
 - **MCB**: DOS Memory Control Block — выделение/освобождение/изменение блоков памяти, коалесценция соседних свободных блоков; `init_sysvars()` инициализирует SYSVARS (List of Lists) в `60:0026`
@@ -44,6 +45,7 @@ RUST_LOG=debug cargo run Run test/test1
 │   │   ├── fpu/          # x87 — f80, arith, convert, state, control, esc
 │   │   └── stop.rs       # единая точка фатальной остановки (StopReport → emu_diag)
 │   ├── emu_diag/     # Лист-крейт диагностики: StopKind, StopReport (текст/JSON), TraceFormat/StopFormat
+│   ├── emu_host/     # Хостовый слой: FramePacer (кадрирование хост-цикла, единственное легальное Instant)
 │   ├── dos/          # DOS-слой (загрузчики, BAT-интерпретатор, INT 21h/10h/16h/67h, EMS, MCB, файловая система)
 │   │   ├── bat/          # BAT-интерпретатор уровня COMMAND.COM
 │   │   │   └── runner/   # exec, commands, resolve, flow, types, util
@@ -66,11 +68,13 @@ RUST_LOG=debug cargo run Run test/test1
 ├── test.sh           # Скрипт прогона целевых программ
 └── config.toml       # Конфигурация эмулятора
 ```
-## Текущее состояние (13.12.2026)
+## Текущее состояние (19.12.2026)
 
 - `rusn_dos Win` и запуск без подкоманды — открывают окно (run_window реализован); `--mount X=PATH[,ro|rw]` работает через `App::upsert_mount()`
 - PIT 8254 и PIC 8259A ×2 — полноценная эмуляция (такты CPU → PIT → IRQ0 → PIC → IVT); гостовые часы и календарь — единые (docs/timing.md)
-- BSF/BSR, IMUL 0F AF — не реализованы (см. docs/x86.md и ERRORS.md); AAA/AAS, SHLD/SHRD UB, inhibit_interrupts, RDTSC, INT 1Ah/01h — исправлены
+- Прерывания: IVT-трамплины (стабы реальными инструкциями), INT n → настоящий кадр, нативные сервисы по gate, флаги результата в кадре (Q235=B), неперехваченные исключения → отчёт; INT1 — debug trap (docs/interrupts.md)
+- Хост-цикл кадрируется `emu_host::FramePacer` (T0.1.8) — жёсткая сетка дедлайнов FPS
+- BSF/BSR, IMUL 0F AF — не реализованы (см. docs/x86.md и ERRORS.md); INT1, AAA/AAS, SHLD/SHRD UB, inhibit_interrupts, RDTSC, INT 1Ah/01h — исправлены
 - x87 FPU: базовая арифметика/конверсия; трансцендентные не реализованы (docs/x87-fpu.md)
 - LFN: файловый слой готов (персистентные 8.3-алиасы, AH=43h get/set), INT 21h/AH=71h — не подключён (docs/filesystem.md)
 - INT 33h (мышь) не реализован
@@ -168,6 +172,7 @@ OPTIONS:
 - [Список инструкций x86](docs/x86.md)
 - [x87 FPU](docs/x87-fpu.md)
 - [Время и такты: CPU timing → PIT → PIC → гостовые часы](docs/timing.md)
+- [Прерывания: IVT-трамплины, gate, IRET-механика](docs/interrupts.md)
 - [Диагностика](docs/diagnostics.md) (emu_diag: StopReport/трассировка)
 - [Трейты и шина](docs/bus.md)
 - [DOS API reference](docs/dos-api.md)
@@ -188,11 +193,12 @@ OPTIONS:
 ## Тестирование
 
 ```bash
-cargo test --workspace           # все тесты (451 passed / 0 failed; +5 ignored WRONG-BEHAVIOR в x86)
+cargo test --workspace           # все тесты (468 passed / 0 failed; +4 ignored WRONG-BEHAVIOR в x86)
 cargo test -p x86                # Тесты CPU (RUST_MIN_STACK НЕ нужен; обвязка crate/x86/tests/common/mod.rs)
 cargo test -p dos                # loader/path/find/lfn/int21/open_search/fs_config тесты
 cargo test -p bus                # PIC/PIT/Motherboard юнит-тесты
 cargo test -p emu_config         # загрузка конфига (TOML/JSON, ошибки, environment-ключи)
+cargo test -p emu_host           # FramePacer юнит-тесты
 cargo run Run test/chain.bat --graphics hello
 cargo run Run test/fail.bat --graphics
 cargo run Run test/recurce.bat --graphics --max-call-depth 3   # проверка лимита глубины

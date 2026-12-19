@@ -4,10 +4,11 @@
 
 ### Архитектура
 
-- `crate/` — workspace с крейтами: `x86`, `bus`, `dos`, `gui`, `emu_config`, `emu_diag`, `nes`, `megadrive`, `snes`, `jvm`, `saturn`, `dreamcast`
-- `crate/bus` — шина, трейты `Machine` (вкл. `cycles()`/`add_cycles()`), `Cpu`, `Display`, `Peripheral`, `Memory`, примитивы; материнская плата `Motherboard` с периферией (PIC 8259A ×2 каскад, PIT 8254, клавиатура, VGA)
+- `crate/` — workspace с крейтами: `x86`, `bus`, `dos`, `gui`, `emu_config`, `emu_diag`, `emu_host`, `nes`, `megadrive`, `snes`, `jvm`, `saturn`, `dreamcast`
+- `crate/bus` — шина, трейты `Machine` (вкл. `cycles()`/`add_cycles()`/`exception_unhandled()`), `Cpu`, `Display`, `Peripheral`, `Memory`, примитивы; материнская плата `Motherboard` с периферией (PIC 8259A ×2 каскад, PIT 8254, клавиатура, VGA)
 - `crate/x86` — эмуляция CPU 80386+: регистры, флаги, ModRM (16/32-bit + SIB), декодер (`execute`/`execute_0f`), все инструкции; `timing.rs` — стоимость инструкций в тактах; `model.rs` — модели CPU и их частоты; `fpu/` — программная эмуляция x87 (80-битный `F80`); `stop.rs` — единая точка фатальной остановки
-- `crate/dos` — DOS-оболочка: загрузчики EXE/COM, BAT-интерпретатор, файловая система (многодисковая + устройства DOS + поиск по PATH), IVT, MCB, EMS, SYSVARS, EXEC (AH=4Bh/4Dh), прерывания (INT 08h–67h); `calendar.rs` — единый календарь DOS (даты/время/`parse_date`)
+- `crate/dos` — DOS-оболочка: загрузчики EXE/COM, BAT-интерпретатор, файловая система (многодисковая + устройства DOS + поиск по PATH), IVT (трамплины `F000:0200..05FF`), MCB, EMS, SYSVARS, EXEC (AH=4Bh/4Dh), прерывания (INT 08h–67h); `calendar.rs` — единый календарь DOS (даты/время/`parse_date`)
+- `crate/emu_host` — хостовый слой: `FramePacer` (T0.1.8) — жёсткая сетка дедлайнов FPS, единственное легальное применение `Instant` (P4); используется в `src/app.rs` и `bat/runner/flow.rs`, о нём не знает ни `DosSystem`, ни модель
 - `crate/gui` — графическое окно (minifb), клавиатура (scancode → DOS)
 - `crate/emu_config` — типы конфигурации (Resolution, MachineConfig, VideoConfig, SoundConfig, DriverConfig, CpuConfig, EnvironmentConfig, TimeConfig, InterruptsConfig, FilesystemConfig…) + загрузчик `load.rs` (формат по содержимому: JSON при первом `{`, иначе TOML; `ConfigError::{Io,Toml,Json}`, `read`/`read_if_exists`/`parse`; ошибки конфига фатальны, `deny_unknown_fields`, `validate()` секций)
 - `src/` — точка входа (clap CLI, subcommands Run/Win), загрузка конфига (config.toml/JSON, дефолты при отсутствии), CLI-оверрайды (`--log-format`/`--stop-format`/`--mount`/`--max-call-depth`), монтирование дисков, stdin_bridge (crossterm raw-mode), маршрутизация .BAT/.CMD
@@ -48,6 +49,11 @@
 - Флаги: `compute_flags_u8/16/32()` для арифметики, `compute_logical_flags_*()` для логики
 - INC/DEC не меняют CF — сохранять через `old_cf = flags & CF`
 - 0x0F двухбайтовые опкоды — через `execute_0f()`
+- INT n/IRQ/исключение — ОДИН путь механики кадра: `x86::instructions::system::push_frame`
+  (R11). Нативный сервис НЕ «забирается» из step() через `pending_interrupt` (удалён) —
+  он исполняется по gate-адресу стаба (Q231=B). Неперехваченное исключение →
+  `StopKind::ExceptionUnhandled` (Q232=B/Q236=A), ответ даёт система через
+  `Machine::exception_unhandled()`.
 - x87 ESC (D8–DF) — через `execute_esc()`; #NM при CR0.EM/TS; необработанные кодировки → `stop::halt_modrm(StopKind::FpuEsc, ...)`
 - Фатальный останов — через `crate/x86/src/stop.rs` (`stop::halt`/`stop::halt_modrm`), отчёт строится в `emu_diag::StopReport`; НЕ дублировать halt-логикой вручную
 - `fetch_u8/u16/u32` автоматически инкрементируют EIP и пишут в `instruction_bytes` для трассировки
@@ -81,12 +87,13 @@
 
 ```bash
 cargo build
-cargo test --workspace   # все тесты (451 passed / 0 failed; +5 ignored WRONG-BEHAVIOR в x86)
+cargo test --workspace   # все тесты (468 passed / 0 failed; +4 ignored WRONG-BEHAVIOR в x86)
 cargo test -p x86     # интеграционные тесты CPU (обвязка common/mod.rs, RUST_MIN_STACK не нужен)
 cargo test -p dos     # loader/path/find/lfn/int21/open_search/fs_config тесты
 cargo test -p bus     # PIC/PIT/Motherboard юнит-тесты
 cargo test -p emu_config  # загрузка конфига (TOML/JSON, ошибки, environment-ключи)
 cargo test -p emu_diag
+cargo test -p emu_host    # FramePacer юнит-тесты (5)
 cargo run Run test/test1
 cargo run Run test/test2 --graphics
 cargo run Run test/build.bat --graphics
@@ -104,10 +111,17 @@ RUST_LOG=debug cargo run Run test/test1
 - Тайминг-модель (тактовая система): `timing.rs` → `Machine::add_cycles` → PIT-тики →
   IRQ0 → PIC → IVT (см. `docs/timing.md`). Бюджет кадра — такты `cpu_hz/fps`.
   НОВЫЙ код, зависящий от времени, должен использовать такты/`add_cycles`, а НЕ хост-таймеры (P4).
+- Хост-FPS: единственное легальное `Instant` — `emu_host::FramePacer` (T0.1.8):
+  `pacer.wait()` один раз в конце итерации хост-цикла (`App::run*`, `bat/runner/flow.rs`).
+  НЕ использовать `thread::sleep`/`set_target_fps` для троттлинга.
 - Даты/время DOS: единый `crate/dos/src/calendar.rs` — даты файлов (find.rs), INT 21h/2Ah/2Ch,
   `parse_date`; НЕ писать свои циклы/деления эпохи→дата.
 - EMS 4.0 (INT 67h) — в `crate/dos/src/interrupts/ems.rs`
-- IVT инициализируется в `crate/dos/src/ivt.rs` (вектора с CS=0xF000 — внутренние)
+- Прерывания: IVT инициализируется в `crate/dos/src/ivt.rs` — 256 векторов на трамплины
+  `F000:0200..05FF` (4 байта, реальные инструкции). Нативный вектор → и ветка в
+  `interrupts::dispatch`, И запись в `NATIVE_VECTORS` (паритет закреплён тестом).
+  Механика кадра — `x86::instructions::system::push_frame` (R11); сервис — по gate.
+  См. `docs/interrupts.md`.
 - EXEC (INT 21h/AH=4Bh/AL=00 + AH=4Dh): `exec_program()` в `crate/dos/src/interrupts/dos/exec.rs`, жизненный цикл ребёнка — `start_child()`/`finish_child()` в `crate/dos/src/process.rs` (снимок родителя в `ParentSnapshot`, копирование command tail и FCB в PSP ребёнка, восстановление при завершении, тracer ребёнка в `logopcode_<имя>.txt`); `finalize_child_context()` + `init_program_flags()` — Entry-флаги IF=1 (AX..BP не обнуляются — ERRORS.md #33)
 - Пути DOS: единый резолвер `filesystem/path.rs` (`split`/`walk`/`walk_alias`/`LastComponent`) — case-insensitive проход компонент + обратный поиск 8.3-алиаса; НЕ писать ручные case-insensitive циклы в новых местах
 - 8.3-алиасы и DOS-атрибуты: `filesystem/attr.rs` (sidecar `<mount>/fs_attr.toml`, при read-only хосте — `./state/<диск>/`); алиас генерируется при первом листинге и персистится; служебные файлы (`fs_attr.toml`, `*.tmp`, `.rusn_write_probe`) невидимы гостю
@@ -115,7 +129,9 @@ RUST_LOG=debug cargo run Run test/test1
 - VBE — VESA BIOS Extensions: режимы 101h (640x480x256), 103h (800x600x256), 105h (1024x768x256), 112h (24-bit), LFB на 0xE0000000, банковский доступ через A0000
 - Железо: PIC (8259A ×2 каскад), PIT (8254 полный), клавиатура (8042), VGA (CRTC, sequencer, DAC, attribute controller, graphics controller) — в `crate/bus/src/peripherals/`; PIT/PIC тактируются из `Motherboard::add_cycles` (не через `tick()`, не host-таймерами)
 - Устройства DOS: `tty_write()` — пишет и в VRAM и в stdout (используется INT 21h/AH=02h,06h,09h,0Ah, INT 10h/AH=0Eh в текстовом режиме)
-- Механизм suspend/resume для неблокирующего ввода: `SuspendedCall` в `system.rs` (re-dispatch через `dispatch(vector)`, не stack-unwind); ожидание — idle-HLT (Q219=B); при парковке — только нативные векторы (Б309), ненативные IRQ остаются в IRR PIC до resume()
+- Неблокирующий ввод: `suspend_for_key(vector)` (поле `suspended: Option<u8>` в system.rs);
+  ожидание — реальный цикл `sti;hlt;jmp -4` в стабе INT 16h (Q234=B), завершение — через
+  `ivt::IRET_EPILOGUE` (общий IRET). Rust-idle-цикла для suspend в `step_frame` нет.
 - SYSVARS/List of Lists: `init_sysvars()` в `crate/dos/src/system.rs` (сегмент `60:0026`), INT 21h/AH=52h возвращает `sysvars_segment:offset`
 - Окружение DOS: `EnvironmentConfig` в `crate/emu_config` (переменные PATH/COMSPEC/PROMPT; ключи нормализуются в верхний регистр, коллизии детерминированы — Б269/Б271), строится в PSP через `build_environment_block()` в `crate/dos/src/loader/psp.rs`; поиск программ по PATH в `resolve_program_path()` (src/app.rs), `resolve_for_open()` (filesystem.rs), `parse_search_path()` (`filesystem/path.rs`, используется app.rs/BAT)
 - Конфигурация: единый владелец разбора — `crate/emu_config/src/load.rs` (T0.7.1): формат по содержимому (JSON при первом `{`, иначе TOML — Б99), ошибки — `ConfigError::{Io,Toml,Json}`; явный `-c FILE` при отсутствии/битости — фатально (Q143=B/Б102), без `-c` допустимо отсутствие `config.toml` (дефолты); `-w <d>:\…` переключает текущий диск (Б272). НЕ добавлять сторонние крейты разбора конфига.

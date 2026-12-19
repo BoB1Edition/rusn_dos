@@ -4,6 +4,92 @@ All notable changes to this project are documented here.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [2026-12-19] — Прерывания через IVT-трамплины + gate, FramePacer (emu_host), INT1 как trap (aibranch)
+
+> Коммиты периода: 9452c41 «w6 close» (17.12) — FramePacer/emu_host;
+> e200e15 «фикс» (19.12) — трамплины/gate/IRET-механика. Предыдущий период —
+> см. «Время: PIT 8254 и PIC 8259A» ниже.
+
+### Added
+
+- **IVT-трамплины (T0.3.1–T0.3.3)** — `crate/dos/src/ivt.rs`, Ver 4:
+  таблица стабов `F000:0200..F000:05FF` (4 байта × 256) с **реальными
+  инструкциями** (P7 — не «выдуманный опкод»): `90 90 90 CF` по умолчанию,
+  `CD 1C 90 CF` для вектора 08h (цепочка INT 1Ch настоящей инструкцией, Б313),
+  `FB F4 EB FC` (`sti; hlt; jmp $-4`) для 16h — цикл ожидания клавиши
+  реальным гостевым кодом (Q234=B). Общий IRET-эпилог `F000:00FE`.
+- **INT n всегда кладёт настоящий кадр** (Q231=B, R11 `push_frame`) — нативного
+  «короткого пути» без кадра нет; возврат из сервиса — настоящий IRET.
+  Единственный владелец механики кадра: `x86::instructions::system::push_frame`.
+- **Gate-исполнение нативных сервисов** — `DosSystem::step()`: CS:IP == входу
+  стаба нативного вектора → `run_native_service()` исполняется ДО выборки
+  инструкции; таблица `ivt::NATIVE_VECTORS` (12 векторов: 08,09,10,12,15,16,
+  1A,1C,20,21,2F,67) — единственный владелец ответа «что обслуживаем сами»
+  (Q230=A); паритет с `dispatch` закреплён тестом `native_table_matches_dispatch`.
+- **Патч флагов в кадре (Q235=B)** — сервис выставляет CF/ZF/… в живых флагах,
+  `run_native_service` пишет образ статус-флагов в `[SP+4]` кадра, IRET снимает
+  их оттуда; IF/TF/DF/IOPL — из исходного кадра (состояние вызывающего).
+- **Неперехваченное исключение → отчёт** — `Machine::exception_unhandled()`
+  (заменил `handle_software_interrupt`); real-mode таблица исключений
+  `ivt::EXCEPTION_VECTORS` (00,01,03,04,05,06,07; IRQ0/#DF и NMI исключены);
+  `fault()` при неперехваченном векторе → `StopKind::ExceptionUnhandled`
+  (Q232=B, Q236=A), а не тихий IRET/цикл.
+- **INT1 (0xF1) — debug trap** — `software_interrupt(cpu, machine, 1)`:
+  настоящий кадр + переход по IVT[1] (закрыт halt-stub Б16/T0.3.5; тест
+  `int1_delivers_debug_trap` в `system_test.rs`).
+- **Новый крейт `emu_host` (T0.1.8)** — `FramePacer`: жёсткая сетка дедлайнов
+  (strict grid), период из `[time] fps`, догон до `MAX_LAG_FRAMES`=4 кадров,
+  сброс сетки при большей паузе (рывка после перетаскивания/паузы нет).
+  Единственное легальное применение `Instant` в проекте (P4) — троттлинг
+  хост-цикла; `DosSystem` о крейте не знает. Используется в консольном/
+  графическом `App::run*` и `bat::runner::flow::child_loop` (взамен
+  `set_target_fps` (10ms)-sleep). Юнит-тесты: 5.
+- **IVT-юнит-тесты** (8 в `ivt.rs`): раскладка стабов, реальные инструкции,
+  `native_vector_at` только входов, перехват по `is_default`, таблица исключений,
+  паритет dispatch/NATIVE_VECTORS, сортировка.
+- **system.rs — новые юнит-тесты**: кадр/IRET для INT 21h
+  (`int21_pushes_real_frame_and_iret_returns`), CF в кадре
+  (`service_carry_survives_iret_and_if_restored`), путь `pushf+call far`,
+  цепочка 1Ch ровно один тик (`int08_chains_guest_1c_via_real_instruction`),
+  ожидание 16h в стабе (`int16_waits_in_stub_and_completes_on_key`),
+  неперехваченное/перехваченное исключение.
+
+### Changed
+
+- `Machine::handle_software_interrupt(&mut, u8) -> bool` → **`exception_unhandled(&self, u8) -> bool`** (default false: голая машина/тесты x86 всегда кладут настоящий кадр). `crate/bus/src/machine.rs` Ver 3.
+- `X86Cpu.pending_interrupt` **удалён** (механика «нативный обработчик атомарно, без кадра» не нужна — теперь всё через кадр); `interrupt.rs` Ver 4.
+- `DosSystem.suspended` — `Option<u8>` (только вектор); ожидание клавиши больше
+  не крутит Rust-idle-цикл в `step_frame` — гость сам висит в стабе
+  `sti;hlt;jmp -4` (Q234=B). Ветка `suspended` в `step_frame()` удалена.
+- `INT 08h`: цепочка 1Ch вынесена из Rust в стаб-инструкцию `int 1Ch`;
+  прежний ручной «guard 1Ch при парковке» (Б309) удалён — в HLT стаба
+  guest-обработчик 1Ch не может бежать сам по себе.
+- `INT 16h`: AH=00h/10h — completion через `IRET_EPILOGUE` (ожидание — вход
+  стаба); AH=02h/12h объединены (Al=shift_flags).
+- `INT 1Ch` в `dispatch` — `log::trace` (был info).
+- Workspace корня: в зависимости подняты `serde_json`/`toml`; `emu_host` добавлен
+  в члены; dos/x86 на `edition.workspace`/`rust-version.workspace`.
+- `bat/runner/flow.rs` `child_loop` — `FramePacer::wait()` вместо
+  suspend-sleep; `app.rs` — pacer в `run()`/`run_with_graphics()`/`run_window()`.
+
+### Fixed
+
+- INT1 (0xF1) останавливал CPU halt-заглушкой (Б16/T0.3.5) — теперь debug trap.
+- Гость больше не может «зациклиться» на нативном векторе: неперехваченное
+  исключение даёт чёткий `StopReport` (Q232=B), а не тихий IRET.
+- Цепочка 1Ch из 08h давала двойной тик/фар-колл вручную (Б313) — теперь
+  единый путь через стаб-инструкцию.
+- Убран 10ms-`thread::sleep`/`set_target_fps` как средство троттлинга — единая
+  точка кадрирования (FramePacer).
+
+### Notes
+
+- Новый документ `docs/interrupts.md` — трамплины/gate/IRET-механика (T0.3.x).
+- Тесты: **468 passed / 0 failed / 4 ignored** (было 451/0/5). Новое: `emu_host`
+  5; `dos` юнит 33→**44** (system 13→24 вкл. IVT), x86 интеграционных 69→**70**
+  (ignored 5→**4**: Б16-INT1 переведён в нормальный тест); `ivt.rs` 8 юнит.
+- clippy по-прежнему не чист (стиль + unused deps, см. ERRORS.md #47–#50 и новые).
+
 ## [2026-12-13] — Время: PIT 8254 и PIC 8259A (полные), такты CPU, гостовые часы, единый календарь (aibranch)
 
 > Финальный коммит периода дек. 2026 — 92f19d1 «время». Перед ним: 5b8dcdd
