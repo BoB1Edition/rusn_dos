@@ -1,4 +1,4 @@
-// Ver: 3 File: crate/dos/src/interrupts/bios.rs
+// Ver: 4 File: crate/dos/src/interrupts/bios.rs
 use std::io::Write;
 
 use bus::Machine;
@@ -221,36 +221,40 @@ fn scroll_window_int(sys: &mut DosSystem, up: bool) {
 }
 
 pub fn handle_int16(sys: &mut DosSystem) {
+    let mut complete = true;
     match sys.cpu.registers.ah() {
         0x00 | 0x10 => {
             if let Some(key) = sys.machine.keyboard.pop_key() {
                 sys.cpu.registers.set_ax(key);
             } else {
-                //sys.cpu.registers.set_ax(0x0000);
-                sys.suspend_for_key(0x16);
+                // Не завершаем: IP остаётся на входе стаба, CPU исполнит
+                // sti; hlt; jmp -4 и вернётся сюда на следующем тике.
+                complete = false;
             }
         }
         0x01 => {
+            let mut f = sys.cpu.registers.flags();
             if let Some(key) = sys.machine.keyboard.peek_key() {
                 sys.cpu.registers.set_ax(key);
-                let mut f = sys.cpu.registers.flags();
-                f &= !flags::ZF; // ZF = 0
-                sys.cpu.registers.set_flags(f);
+                f &= !flags::ZF;
             } else {
-                let mut f = sys.cpu.registers.flags();
-                f |= flags::ZF; // ZF = 1
-                sys.cpu.registers.set_flags(f);
+                f |= flags::ZF;
             }
+            sys.cpu.registers.set_flags(f);
         }
-        0x02 => {
-            sys.cpu.registers.set_al(sys.machine.keyboard.shift_flags);
-        }
-        0x12 => {
+        0x02 | 0x12 => {
             sys.cpu.registers.set_al(sys.machine.keyboard.shift_flags);
         }
         _ => {
             log::warn!("Unsupported INT 16h / AH={:02X}", sys.cpu.registers.ah());
         }
+    }
+    if complete {
+        sys.suspended = None;
+        // Выход из цикла ожидания — общий IRET-эпилог (Q234=B).
+        sys.cpu.registers.set_ip(crate::ivt::IRET_EPILOGUE);
+    } else {
+        sys.suspend_for_key(0x16);
     }
 }
 
@@ -375,19 +379,6 @@ pub fn handle_int08(sys: &mut DosSystem) {
         sys.machine.write_mem_u32(BDA_TICK_COUNT, new_ticks);
     }
 
-    let vector_1c = 0x1C;
-    let ivt_addr = (vector_1c as u32) * 4;
-    let handler_ip = sys.machine.read_mem_u16(ivt_addr);
-    let handler_cs = sys.machine.read_mem_u16(ivt_addr + 2);
-    // Б309: при парковке в шиме INT 16h выполняем ТОЛЬКО нативные векторы.
-    // Цепочка 1Ch — это far call в guest-код: ему некуда вернуться, пока
-    // suspended не снят, поэтому пользовательский обработчик откладывается
-    // на следующий тик (после resume() цепочку выстроит сам гость).
-    if handler_cs != 0xF000 && (handler_ip != 0 || handler_cs != 0)
-        && sys.suspended.is_none()
-    {
-        sys.raise_interrupt(vector_1c);
-    }
     sys.machine.out_port(0x20, 0x20);
     log::trace!("INT 8h (IRQ0) handled");
 }

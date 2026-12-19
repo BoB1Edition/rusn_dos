@@ -1,4 +1,4 @@
-// Ver: 17 File: crate/dos/src/system.rs
+// Ver: 23 File: crate/dos/src/system.rs
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -11,16 +11,6 @@ use x86::flags;
 use crate::filesystem::FileSystem;
 use crate::ivt;
 use crate::process::ProcessManager;
-
-#[derive(Debug, Clone)]
-pub struct SuspendedCall {
-    pub vector: u8,
-    pub cs: u16,
-    pub ip: u16,
-    pub flags: u16,
-    pub sp: u16,
-    pub ss: u16,
-}
 
 #[derive(Debug, Clone)]
 pub struct EmsState {
@@ -53,7 +43,6 @@ pub struct DosSystem {
     clock_base_secs: i64,
     pub dta_segment: u16,
     pub dta_offset: u16,
-    pub suspended: Option<SuspendedCall>,
     pub machine_config: MachineConfig,
     pub time_config: TimeConfig,
     pub console_input: ConsoleInputState,
@@ -68,6 +57,7 @@ pub struct DosSystem {
     pub process_manager: ProcessManager,
     pub sysvars_segment: u16,
     pub sysvars_offset: u16,
+    pub suspended: Option<u8>,
 }
 
 fn frame_budget_cycles(cpu_hz: u32, fps: u16) -> u64 {
@@ -110,7 +100,6 @@ impl DosSystem {
             frame_cycles: frame,
             dta_segment: 0,
             dta_offset: 0x0080,
-            suspended: None,
             machine_config: config,
             time_config: time,
             console_input: ConsoleInputState::default(),
@@ -126,7 +115,13 @@ impl DosSystem {
             process_manager: ProcessManager::default(),
             sysvars_segment: 0,
             sysvars_offset: 0,
+            suspended: None,
         }
+    }
+
+    pub fn suspend_for_key(&mut self, vector: u8) {
+        self.suspended = Some(vector);
+        log::debug!("INT {:02X}h waits for key (stub loop)", vector);
     }
 
     pub fn guest_clock(&self) -> (i64, u8) {
@@ -221,60 +216,58 @@ impl DosSystem {
     }
 
     pub fn step(&mut self) {
+        // Gate (Q231=B): CS:IP == вход трамплина нативного вектора →
+        // сервис исполняется ДО выборки инструкции. Затем CPU сам
+        // прогоняет стаб и настоящий IRET.
+        if !self.cpu.is_halted() {
+            let cs = self.cpu.registers.cs();
+            let ip = self.cpu.registers.ip();
+            if let Some(v) = ivt::native_vector_at(cs, ip) {
+                self.run_native_service(v);
+            }
+        }
         {
             let mut bus = CpuBus {
                 mem: &mut self.machine,
             };
             self.cpu.step(&mut bus);
         }
-        if let Some(vector) = self.cpu.pending_interrupt.take() {
-            self.dispatch(vector);
-            return;
-        }
+        // Арбитраж INTR на границе инструкции (после step: тень STI/MOV SS
+        // уже перенесена в inhibit_interrupts).
         if self.cpu.is_stopped() || !self.cpu.can_accept_intr() || !self.machine.pic.has_pending() {
             return;
         }
-        if self.suspended.is_some() {
-            match self.machine.pic.pending_vector() {
-                Some(v) if ivt::is_internal(&self.machine, v) => {}
-                _ => return,
-            }
-        }
         if let Some(vector) = self.machine.pic.acknowledge() {
-            // Пробуждение — только если гость не припаркован в шиме:
-            // тик таймера не отменяет ожидание клавиши.
-            if self.suspended.is_none() {
-                self.cpu.resume();
-            }
+            // Безусловно: возврат из IRQ ведёт на адрес в кадре, а не «за INT».
+            self.cpu.resume();
             self.raise_interrupt(vector);
         }
+    }
+
+    /// Нативный сервис + патч образа флагов в кадре (Q235=B).
+    /// Кадр после INT/pushf+call: [SP]=IP, [SP+2]=CS, [SP+4]=FLAGS.
+    /// IRET снимает флаги ИЗ КАДРА, поэтому результат сервиса пишем туда —
+    /// ровно так это делает настоящий DOS INT 21h.
+    fn run_native_service(&mut self, vector: u8) {
+        const STATUS: u16 = flags::CF | flags::PF | flags::AF | flags::ZF | flags::SF | flags::OF;
+        let ss = self.cpu.registers.ss();
+        let sp = self.cpu.registers.sp();
+        let saved = self.read_u16(ss, sp.wrapping_add(4));
+        self.dispatch(vector);
+        let live = self.cpu.registers.flags();
+        // IF/TF/DF/IOPL — из исходного кадра: прерывания после IRET
+        // возвращаются в состояние вызывающего.
+        self.write_u16(ss, sp.wrapping_add(4), (saved & !STATUS) | (live & STATUS));
     }
 
     pub fn dispatch(&mut self, vector: u8) {
         crate::interrupts::dispatch(self, vector);
     }
 
+    #[inline(always)]
     pub fn raise_interrupt(&mut self, vector: u8) {
-        if ivt::is_internal(&self.machine, vector) {
-            self.dispatch(vector);
-            return;
-        }
-        let flags = self.cpu.registers.flags();
-        let cs = self.cpu.registers.cs();
-        let ip = self.cpu.registers.ip();
-        x86::instructions::stack::push16(&mut self.cpu, &mut self.machine, flags);
-        x86::instructions::stack::push16(&mut self.cpu, &mut self.machine, cs);
-        x86::instructions::stack::push16(&mut self.cpu, &mut self.machine, ip);
-
-        let mut f = flags;
-        f &= !(flags::IF | flags::TF);
-        self.cpu.registers.set_flags(f);
-
-        let addr = (vector as u32) * 4;
-        let ip = self.machine.read_mem_u16(addr);
-        let cs = self.machine.read_mem_u16(addr + 2);
-        self.cpu.registers.set_cs(cs);
-        self.cpu.registers.set_ip(ip);
+        // Один владелец механики кадра с INT n (R11).
+        x86::instructions::system::push_frame(&mut self.cpu, &mut self.machine, vector);
     }
 
     pub fn take_frame(&mut self) -> Option<(Vec<u32>, usize, usize)> {
@@ -317,44 +310,10 @@ impl DosSystem {
         const POLL_INTERVAL: usize = 256;
         let start = self.machine.cycles();
         let mut executed = 0usize;
-        let mut idle = 0usize;
 
-        
         while !self.cpu.is_stopped()
             && self.machine.cycles().wrapping_sub(start) < self.frame_cycles
         {
-            if self.suspended.is_some() {
-                debug_assert!(
-                    self.cpu.is_idle(),
-                    "suspended ⇒ idle: парковка только через suspend_for_key"
-                );
-                self.step();
-                if idle % POLL_INTERVAL == 0 {
-                    if let Some(d) = display.as_deref_mut() {
-                        d.pump_events();
-                        if !d.is_open() {
-                            self.cpu.mark_stopped();
-                            return;
-                        }
-                        for (scancode, ascii) in d.poll_keys() {
-                            self.machine.keyboard.push_key(scancode, ascii);
-                        }
-                        if self.machine.video.dirty {
-                            self.render(d);
-                        }
-                    }
-                }
-                if self.machine.keyboard.has_key() {
-                    if let Some(call) = self.suspended.take() {
-                        log::debug!("Key available, re-dispatching INT {:02X}h", call.vector);
-                        self.cpu.resume();
-                        self.dispatch(call.vector);
-                    }
-                }
-                idle += 1;
-                continue;
-            }
-
             self.step();
             executed += 1;
 
@@ -409,19 +368,6 @@ impl DosSystem {
 
     pub fn is_stopped(&self) -> bool {
         self.cpu.is_stopped()
-    }
-
-    pub fn suspend_for_key(&mut self, vector: u8) {
-        self.suspended = Some(SuspendedCall {
-            vector,
-            cs: 0,
-            ip: 0,
-            flags: 0,
-            sp: 0,
-            ss: 0,
-        });
-        self.cpu.enter_idle();
-        log::debug!("Suspended INT {:02X}h for key wait (idle)", vector);
     }
 
     pub fn init_sysvars(&mut self) {
@@ -514,18 +460,23 @@ impl Machine for CpuBus<'_> {
     fn trigger_irq(&mut self, irq_line: u8) {
         self.mem.trigger_irq(irq_line);
     }
-    fn handle_software_interrupt(&mut self, vector: u8) -> bool {
-        ivt::is_internal(self.mem, vector)
-    }
     fn is_halted(&self) -> bool {
         self.mem.is_halted()
     }
     fn halt(&mut self) {
         self.mem.halt();
     }
+
+    fn exception_unhandled(&self, vector: u8) -> bool {
+        ivt::is_exception(vector) && ivt::is_default(self.mem, vector)
+    }
 }
 
 impl Machine for DosSystem {
+    fn exception_unhandled(&self, vector: u8) -> bool {
+        ivt::is_exception(vector) && ivt::is_default(&self.machine, vector)
+    }
+
     fn cycles(&self) -> u64 {
         self.machine.cycles()
     }
@@ -546,9 +497,6 @@ impl Machine for DosSystem {
     }
     fn trigger_irq(&mut self, irq_line: u8) {
         self.machine.trigger_irq(irq_line);
-    }
-    fn handle_software_interrupt(&mut self, vector: u8) -> bool {
-        ivt::is_internal(&self.machine, vector)
     }
     fn is_halted(&self) -> bool {
         self.cpu.halted
@@ -589,7 +537,10 @@ mod tests {
     }
 
     fn sys_with_time(time: TimeConfig) -> DosSystem {
-        let mut machine = Motherboard::new(0x40000, CpuModel::default().cpu_hz_nz());
+        let mut machine = Motherboard::new(
+            crate::consts::DOS_MEMORY_SIZE,
+            CpuModel::default().cpu_hz_nz(),
+        );
         crate::ivt::init_ivt(&mut machine);
         let mut s = DosSystem::new(
             machine,
@@ -600,8 +551,8 @@ mod tests {
         );
         s.cpu.registers.set_flags(flags::IF | 0x02);
         assert!(
-            crate::ivt::is_internal(&s.machine, 0x08),
-            "предусловие: INT 08h обязан быть нативным"
+            crate::ivt::is_native(0x08) && crate::ivt::is_default(&s.machine, 0x08),
+            "предусловие: INT 08h нативный и IVT указывает на наш трамплин"
         );
         s
     }
@@ -628,9 +579,13 @@ mod tests {
     fn irq0_reaches_bda_via_pic() {
         let mut s = sys();
         spin_loop(&mut s);
-        // ~2.2 периода PIT channel 0 при 66 МГц (период ≈ 3.63 млн тактов).
         s.machine.add_cycles(8_000_000);
-        s.step(); // арбитраж обязан признать IRQ0 и доставить вектор 08h
+        for _ in 0..8 {
+            s.step();
+            if bda_ticks(&s) > 0 {
+                break;
+            }
+        }
         assert!(bda_ticks(&s) > 0, "IRQ0 → PIC → IVT[08h] → тик BDA 0x46C");
     }
 
@@ -715,7 +670,7 @@ mod tests {
         assert_eq!(bda_ticks(&s), 0);
         for _ in 0..20_000 {
             s.step();
-            if bda_ticks(&s) > 0 {
+            if bda_ticks(&s) > 0 && s.cpu.registers.cs() == 0x1000 {
                 break;
             }
         }
@@ -773,108 +728,140 @@ mod tests {
         );
     }
 
-    /// Q219=B: ожидание клавиши двигает время, но НЕ исполняет guest-код.
+        /// INT n кладёт настоящий кадр, IRET его снимает: SP и IP восстановлены.
     #[test]
-    fn key_wait_advances_time_but_not_guest_code() {
-        let mut s = sys_with_time(TimeConfig {
-            fps: 1000,
-            ..TimeConfig::default()
-        });
-        put_code(&mut s, &[0x40, 0x40, 0x40, 0x40]); // inc ax ×4 — маркер
-        s.cpu.registers.set_ax(0);
-        s.suspend_for_key(0x16);
-        assert!(s.cpu.is_idle(), "ожидание — настоящий idle-HLT");
-        let before = s.machine.cycles();
-        s.step_frame(None);
-        assert_eq!(
-            s.cpu.registers.ax(),
-            0,
-            "гость не должен убегать за INT 16h"
-        );
-        assert!(
-            s.machine.cycles() - before >= s.frame_cycles,
-            "время обязано идти"
-        );
-        assert!(s.suspended.is_some(), "клавиши нет — ожидание продолжается");
-        assert!(s.cpu.is_idle(), "тик таймера не отменяет ожидание");
-    }
-
-    /// Q219=B: IRQ0 во время ожидания доходит до BDA и не будит гостя.
-    #[test]
-    fn key_wait_services_irq0_without_waking() {
+    fn int21_pushes_real_frame_and_iret_returns() {
         let mut s = sys();
-        put_code(&mut s, &[0x40, 0x40, 0x40, 0x40]);
-        s.cpu.registers.set_ax(0);
-        s.suspend_for_key(0x16);
-        s.machine.add_cycles(3_600_000); // почти период PIT
-        assert_eq!(bda_ticks(&s), 0);
-        s.step_frame(None);
-        assert!(
-            bda_ticks(&s) > 0,
-            "IRQ0 → PIC → int08 → BDA во время ожидания"
-        );
-        assert_eq!(s.cpu.registers.ax(), 0);
-        assert!(s.suspended.is_some());
-        assert!(s.cpu.is_idle());
+        // mov ah,1Ah ; mov dx,0200h ; int 21h ; nop
+        put_code(&mut s, &[0xB4, 0x1A, 0xBA, 0x00, 0x02, 0xCD, 0x21, 0x90]);
+        let sp = s.cpu.registers.sp();
+        for _ in 0..16 {
+            s.step();
+            if s.cpu.registers.cs() == 0x1000 && s.cpu.registers.ip() == 7 { break; }
+        }
+        assert_eq!(s.cpu.registers.cs(), 0x1000);
+        assert_eq!(s.cpu.registers.ip(), 7, "IRET вернул за INT 21h");
+        assert_eq!(s.cpu.registers.sp(), sp, "кадр снят полностью");
+        assert_eq!(s.dta_offset, 0x0200, "сервис реально исполнился");
+        assert!(!s.cpu.is_stopped());
     }
 
-    /// Б309: guest-hooked IRQ отложен до пробуждения, запрос не потерян.
+    /// Q235=B: CF доходит через IRET (патч образа), IF восстановлен из кадра.
     #[test]
-    fn key_wait_defers_guest_hooked_irq0() {
-        let mut s = sys_with_time(TimeConfig {
-            fps: 1000,
-            ..TimeConfig::default()
-        });
-        put_code(&mut s, &[0x40, 0x40, 0x40, 0x40]);
-        s.cpu.registers.set_ax(0);
-        // гость перехватил INT 08h → вектор больше не нативный
-        s.machine.write_mem_u16(0x08 * 4, 0x0000);
-        s.machine.write_mem_u16(0x08 * 4 + 2, 0x2000);
-        s.suspend_for_key(0x16);
-        s.machine.add_cycles(3_600_000);
-        s.step_frame(None);
-        assert_eq!(s.cpu.registers.ax(), 0, "guest-обработчик не должен бежать");
-        assert_eq!(
-            bda_ticks(&s),
-            0,
-            "нативный тик не вызывается — вектор перехвачен"
-        );
-        assert_ne!(
-            s.machine.pic.master_irr() & 1,
-            0,
-            "запрос обязан остаться в IRR до пробуждения"
-        );
-        assert!(s.suspended.is_some());
+    fn service_carry_survives_iret_and_if_restored() {
+        let mut s = sys();
+        // mov ah,3Dh ; mov al,0 ; mov dx,0200h ; int 21h ; nop
+        put_code(&mut s, &[0xB4, 0x3D, 0xB0, 0x00, 0xBA, 0x00, 0x02, 0xCD, 0x21, 0x90]);
+        s.cpu.registers.set_ds(0x1000);
+        for (i, b) in b"C:\\NOPE.TXT\0".iter().enumerate() {
+            s.write_phys_u8(0x10200 + i as u32, *b); // DS=1000, DX=0200
+        }
+        let sp = s.cpu.registers.sp();
+        for _ in 0..16 {
+            s.step();
+            if s.cpu.registers.cs() == 0x1000 && s.cpu.registers.ip() == 9 { break; }
+        }
+        assert!(flags::test_cf(s.cpu.registers.flags()), "открытие несуществующего → CF=1");
+        assert!(flags::test_if(s.cpu.registers.flags()), "IF вызывающего восстановлен");
+        assert_eq!(s.cpu.registers.sp(), sp);
     }
 
-    /// Б309: цепочка 1Ch не должна запускать guest-обработчик при парковке.
+    /// Идиом цепочки pushf + call far [old_vector] даёт тот же результат.
     #[test]
-    fn key_wait_does_not_chain_guest_1c() {
-        let mut s = sys_with_time(TimeConfig {
-            fps: 1000,
-            ..TimeConfig::default()
-        });
-        put_code(&mut s, &[0x40, 0x40, 0x40, 0x40]);
+    fn pushf_call_far_old_vector_runs_service() {
+        let mut s = sys();
+        // pushf ; call far [0200h] ; nop
+        put_code(&mut s, &[0x9C, 0xFF, 0x1E, 0x00, 0x02, 0x90]);
+        s.cpu.registers.set_ds(0x1000);
+        s.write_phys_u16(0x10200, ivt::stub_ip(0x21));
+        s.write_phys_u16(0x10202, ivt::BIOS_SEG);
+        s.cpu.registers.set_ah(0x1A);
+        s.cpu.registers.set_dx(0x0300);
+        let sp = s.cpu.registers.sp();
+        for _ in 0..16 {
+            s.step();
+            if s.cpu.registers.cs() == 0x1000 && s.cpu.registers.ip() == 5 { break; }
+        }
+        assert_eq!(s.cpu.registers.ip(), 5);
+        assert_eq!(s.cpu.registers.sp(), sp, "pushf+call far снят IRET-ом");
+        assert_eq!(s.dta_offset, 0x0300, "сервис вызван и по far-call пути");
+    }
+
+    /// Б313: цепочка 1Ch — инструкция CD 1C, тик ровно один.
+    #[test]
+    fn int08_chains_guest_1c_via_real_instruction() {
+        let mut s = sys();
+        spin_loop(&mut s);
         s.cpu.registers.set_ax(0);
-        // 08h остаётся нативным, 1Ch перехвачен гостем (IVT[1C] @ 0x70).
         s.machine.write_mem_u16(0x1C * 4, 0x0000);
         s.machine.write_mem_u16(0x1C * 4 + 2, 0x2000);
-        s.suspend_for_key(0x16);
-        let sp = s.cpu.registers.sp();
+        s.write_phys_u8(0x20000, 0x40); // inc ax
+        s.write_phys_u8(0x20001, 0xCF); // iret
         s.machine.add_cycles(3_600_000);
-        s.step_frame(None);
-        assert!(bda_ticks(&s) > 0, "нативный тик 08h обязан пройти");
-        assert_eq!(
-            s.cpu.registers.cs(),
-            0x1000,
-            "guest-обработчик 1Ch не должен бежать"
-        );
-        assert_eq!(
-            s.cpu.registers.sp(),
-            sp,
-            "кадр 1Ch не должен ложиться на стек"
-        );
-        assert_eq!(s.cpu.registers.ax(), 0);
+        for _ in 0..50_000 {
+            s.step();
+            if s.cpu.registers.ax() == 1 { break; }
+        }
+        assert_eq!(s.cpu.registers.ax(), 1, "guest-обработчик 1Ch исполнен");
+        assert_eq!(bda_ticks(&s), 1, "тик ровно один, не двойной");
+    }
+
+    /// Q234=B: ожидание — реальный idle внутри стаба, завершение по клавише.
+    #[test]
+    fn int16_waits_in_stub_and_completes_on_key() {
+        let mut s = sys();
+        put_code(&mut s, &[0xB4, 0x00, 0xCD, 0x16, 0x90]); // mov ah,0 ; int 16h ; nop
+        let sp = s.cpu.registers.sp();
+        for _ in 0..8 {
+            s.step();
+            if s.cpu.is_idle() { break; }
+        }
+        assert!(s.cpu.is_idle(), "HLT из стаба, а не из сервиса");
         assert!(s.suspended.is_some());
+        assert_eq!(s.cpu.registers.cs(), ivt::BIOS_SEG);
+        assert_eq!(s.cpu.registers.ip(), ivt::stub_ip(0x16) + 2, "IP за HLT");
+        assert!(flags::test_if(s.cpu.registers.flags()), "STI из стаба разрешил IRQ");
+        s.machine.keyboard.push_key(0x1E, b'a');
+        s.machine.add_cycles(4_000_000); // форсируем IRQ0 → wake
+        for _ in 0..200 {
+            s.step();
+            if s.cpu.registers.cs() == 0x1000 { break; }
+        }
+        assert_eq!(s.cpu.registers.ax(), 0x1E61, "сканкод+ASCII");
+        assert_eq!(s.cpu.registers.ip(), 4);
+        assert_eq!(s.cpu.registers.sp(), sp);
+        assert!(s.suspended.is_none());
+    }
+
+    /// Q232=B: неперехваченное исключение → отчёт, а не тихий IRET.
+    #[test]
+    fn unhandled_exception_reports_not_silent_iret() {
+        let mut s = sys();
+        put_code(&mut s, &[0xF6, 0xF3]); // div bl, BL=0
+        s.cpu.registers.set_ax(1);
+        s.cpu.registers.set_bl(0);
+        s.step();
+        assert!(s.cpu.is_stopped());
+        assert_eq!(
+            s.cpu.stop.as_ref().unwrap().kind,
+            emu_diag::StopKind::ExceptionUnhandled
+        );
+    }
+
+    /// Q236=A: перехваченный вектор — настоящий переход к гостю.
+    #[test]
+    fn hooked_exception_jumps_to_guest_handler() {
+        let mut s = sys();
+        put_code(&mut s, &[0xF6, 0xF3]);
+        s.cpu.registers.set_ax(1);
+        s.cpu.registers.set_bl(0);
+        s.machine.write_mem_u16(0x0000, 0x0000);
+        s.machine.write_mem_u16(0x0002, 0x2000);
+        s.write_phys_u8(0x20000, 0xCF);
+        let sp = s.cpu.registers.sp();
+        s.step();
+        assert!(!s.cpu.is_stopped(), "гость имеет право перехватить");
+        assert_eq!(s.cpu.registers.cs(), 0x2000);
+        assert_eq!(s.cpu.registers.sp(), sp.wrapping_sub(6));
     }
 }

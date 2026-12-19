@@ -1,4 +1,4 @@
-// Ver: 4 File: crate/dos/src/process.rs
+// Ver: 5 File: crate/dos/src/process.rs
 use crate::system::ConsoleInputState;
 use x86::tracer::Tracer;
 
@@ -124,7 +124,6 @@ impl ProcessManager {
         sys.exit_code = 0;
         sys.cpu.resume();
         sys.cpu.stop = None;
-        sys.cpu.pending_interrupt = None;
         sys.cpu.prefixes.clear();
         sys.cpu.reset_interrupt_shadow();
         sys.suspended = None;
@@ -158,7 +157,6 @@ impl ProcessManager {
             sys.cpu.tracer = snap.tracer;
             sys.cpu.stop = None;
             sys.cpu.resume();
-            sys.cpu.pending_interrupt = None;
             sys.cpu.prefixes.clear();
             sys.cpu.reset_interrupt_shadow();
 

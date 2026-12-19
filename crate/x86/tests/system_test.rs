@@ -1,4 +1,4 @@
-// Ver: 4 File: crate/x86/tests/system_test.rs
+// Ver: 5 File: crate/x86/tests/system_test.rs
 use bus::{Cpu, Machine, Motherboard};
 use x86::cpu::X86Cpu;
 use x86::flags;
@@ -121,12 +121,36 @@ fn imul_imm_and_arpl() {
     assert!(!flags::test_of(cpu.registers.flags()));
 }
 
+/// Б16: INT1 (F1) — trap отладки. Настоящий кадр, переход по IVT[1],
+/// адрес возврата ЗА инструкцией, IF/TF сброшены; IRET возвращает вызывающего.
 #[test]
-#[ignore = "WRONG-BEHAVIOR Б16 / T0.3.5: INT1 (F1) — исключение отладки, а не останов"]
-fn int1_halts_explicitly() {
-    let (mut cpu, mut board) = boot(&[0xF1]);
+fn int1_delivers_debug_trap() {
+    let (mut cpu, mut board) = boot(&[0xF1, 0x90]);
+    common::set_ivt(&mut board, 1, 0x0000, 0x0400);
+    board.write_mem_u8(0x0400, 0xCF); // iret
+    cpu.registers.set_flags(flags::IF | flags::TF | 0x02);
+    let sp = cpu.registers.sp();
+
     cpu.step(&mut board);
-    assert!(cpu.is_halted());
+    assert!(!cpu.is_halted(), "INT1 — исключение, а не останов эмулятора");
+    assert_eq!(cpu.registers.cs(), 0x0000);
+    assert_eq!(cpu.registers.ip(), 0x0400);
+    assert_eq!(cpu.registers.sp(), sp.wrapping_sub(6), "кадр FLAGS/CS/IP");
+
+    let (ip, cs, f) = common::pushed_frame(&board, &cpu);
+    assert_eq!(ip, 1, "trap: возврат ЗА F1, не на неё");
+    assert_eq!(cs, common::CODE_SEG);
+    assert_ne!(f & flags::IF, 0, "в кадре — исходный IF вызывающего");
+    assert_ne!(f & flags::TF, 0, "в кадре — исходный TF");
+    assert!(!flags::test_if(cpu.registers.flags()), "в обработчике IF сброшен");
+    assert_eq!(cpu.registers.flags() & flags::TF, 0, "TF сброшен");
+
+    cpu.step(&mut board); // iret
+    assert_eq!(cpu.registers.cs(), common::CODE_SEG);
+    assert_eq!(cpu.registers.ip(), 1);
+    assert_eq!(cpu.registers.sp(), sp, "кадр снят полностью");
+    assert!(flags::test_if(cpu.registers.flags()), "IRET вернул IF");
+    assert_ne!(cpu.registers.flags() & flags::TF, 0, "IRET вернул TF");
 }
 
 #[test]

@@ -1,4 +1,4 @@
-// Ver: 10 File: ./crate/x86/src/cpu.rs
+// Ver: 11 File: ./crate/x86/src/cpu.rs
 use crate::fpu::FpuState;
 use crate::tracer::{FileTracer, Tracer};
 use crate::{registers::Registers, tracer::NullTracer};
@@ -30,7 +30,6 @@ pub struct X86Cpu {
     intr_shadow_arm: bool,
     rep_restart: bool,
     idle_hlt: bool,
-    pub pending_interrupt: Option<u8>,
     pub gdtr_limit: u16,
     pub gdtr_base: u32,
     pub idtr_limit: u16,
@@ -63,7 +62,6 @@ impl X86Cpu {
             intr_shadow_arm: false,
             rep_restart: false,
             idle_hlt: false,
-            pending_interrupt: None,
             gdtr_limit: 0xFFFF,
             gdtr_base: 0,
             idtr_limit: 0xFFFF,
