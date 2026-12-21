@@ -1,16 +1,22 @@
-// Ver: 1 File: crate/x86/src/instructions/system/misc.rs
+// Ver: 4 File: crate/x86/src/instructions/system/misc.rs
 
 use crate::cpu::X86Cpu;
 use crate::flags;
+use crate::instructions::system::fault;
 use bus::Machine;
-
-use super::interrupt::software_interrupt;
 
 pub fn nop(_cpu: &mut X86Cpu, _machine: &mut dyn Machine) {}
 
 pub fn hlt(cpu: &mut X86Cpu, _machine: &mut dyn Machine) {
-    log::info!("HLT executed. Halting CPU.");
-    cpu.halted = true;
+    if flags::test_if(cpu.registers.flags()) {
+        cpu.enter_idle();
+    } else {
+        crate::stop::halt(
+            cpu,
+            emu_diag::StopKind::HaltedIfClear,
+            "HLT with IF=0 — no wake source",
+        );
+    }
 }
 
 pub fn wait(_cpu: &mut X86Cpu, _machine: &mut dyn Machine) {}
@@ -92,7 +98,7 @@ fn set_mul_overflow(cpu: &mut X86Cpu, overflow: bool) {
 pub fn aam(cpu: &mut X86Cpu, machine: &mut dyn Machine) {
     let base = cpu.fetch_u8(machine);
     if base == 0 {
-        software_interrupt(cpu, machine, 0);
+        fault(cpu, machine, 0);
         return;
     }
     let al = cpu.registers.al();
@@ -153,7 +159,8 @@ pub fn cpuid(cpu: &mut X86Cpu, _machine: &mut dyn Machine) {
     }
 }
 
-pub fn rdtsc(cpu: &mut X86Cpu, _machine: &mut dyn Machine) {
-    cpu.registers.set_eax(0);
-    cpu.registers.set_edx(0);
+pub fn rdtsc(cpu: &mut X86Cpu, machine: &mut dyn Machine) {
+    let t = machine.cycles();
+    cpu.registers.set_edx((t >> 32) as u32);
+    cpu.registers.set_eax(t as u32);
 }

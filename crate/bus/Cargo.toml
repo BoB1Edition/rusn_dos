@@ -1,7 +1,9 @@
+# Ver: 1 File: ./crate/bus/Cargo.toml
+
 [package]
 name = "bus"
 version = "0.1.0"
 edition = "2024"
 
 [dependencies]
-log = { version = "0.4.33", features = ["std"] }
+log = { version = "0.4.35", features = ["std"] }

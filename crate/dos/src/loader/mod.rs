@@ -1,11 +1,11 @@
-// Ver: 3 File: crate/dos/src/loader/mod.rs
+// Ver: 5 File: crate/dos/src/loader/mod.rs
 pub mod com_loader;
 pub mod exe_header;
 pub mod exe_loader;
 pub mod psp;
 
 use crate::system::{DosSystem, ExecRequest};
-use emu_config::{EnvironmentConfig, MachineConfig};
+use emu_config::{EnvironmentConfig, MachineConfig, TimeConfig};
 use std::path::PathBuf;
 use x86::cpu::X86Cpu;
 
@@ -26,7 +26,7 @@ pub fn detect_executable_type(path: &PathBuf) -> ExecutableType {
     }
 }
 
-pub(crate) fn make_cpu(no_log: bool) -> Result<X86Cpu, Box<dyn std::error::Error>> {
+pub fn make_cpu(no_log: bool) -> Result<X86Cpu, Box<dyn std::error::Error>> {
     if no_log {
         Ok(X86Cpu::new())
     } else {
@@ -36,26 +36,24 @@ pub(crate) fn make_cpu(no_log: bool) -> Result<X86Cpu, Box<dyn std::error::Error
 
 pub fn load_executable(
     path: PathBuf,
-    no_log: bool,
+    cpu: X86Cpu,
     config: &MachineConfig,
+    time: &TimeConfig,
     env: &EnvironmentConfig,
     args: Vec<String>,
 ) -> Result<DosSystem, Box<dyn std::error::Error>> {
     let mut sys = match detect_executable_type(&path) {
         ExecutableType::Com => {
             let loader = com_loader::ComLoader::from_file(&path)?;
-            loader.exec(no_log, config, env, args)?
+            loader.exec(cpu, config, time, env, args)?
         }
         ExecutableType::Exe => {
             let mut loader = exe_loader::ExeLoader::from_file(&path)?;
-            loader.exec(no_log, config, env, args)?
+            loader.exec(cpu, config, time, env, args)?
         }
     };
-
     sys.init_sysvars();
-
     sys.process_manager.current_psp = sys.cpu.registers.ds();
-
     Ok(sys)
 }
 
@@ -183,7 +181,36 @@ pub fn push_child_return(sys: &mut DosSystem, psp_segment: u16) {
 }
 
 pub fn finalize_child_context(sys: &mut DosSystem, psp_segment: u16) {
+    init_program_flags(&mut sys.cpu);
     finalize_mcb_owner(sys, psp_segment);
     setup_child_segments(sys, psp_segment);
     push_child_return(sys, psp_segment);
+}
+
+pub(crate) fn init_program_flags(cpu: &mut X86Cpu) {
+    cpu.registers.set_flags(x86::flags::IF | 0x0002);
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn program_entry_enables_interrupts() {
+        let mut cpu = x86::cpu::X86Cpu::new();
+        assert!(!x86::flags::test_if(cpu.registers.flags()), "до инициализации IF=0");
+        super::init_program_flags(&mut cpu);
+        assert!(x86::flags::test_if(cpu.registers.flags()), "Б73: IF должен быть 1");
+        assert!(!x86::flags::test_df(cpu.registers.flags()));
+        assert!(!x86::flags::test_flag(cpu.registers.flags(), x86::flags::TF));
+    }
+
+    #[test]
+    fn program_entry_flags_are_deterministic() {
+        let mut cpu = x86::cpu::X86Cpu::new();
+        cpu.registers.set_flags(
+            x86::flags::CF | x86::flags::ZF | x86::flags::SF
+                | x86::flags::DF | x86::flags::TF | 0x02,
+        );
+        super::init_program_flags(&mut cpu);
+        assert_eq!(cpu.registers.flags(), x86::flags::IF | 0x02);
+    }
 }

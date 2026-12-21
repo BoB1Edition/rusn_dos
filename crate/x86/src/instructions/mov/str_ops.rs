@@ -1,4 +1,5 @@
-// Ver: 1 File: ./crate/x86/src/instructions/mov/str_ops.rs
+// Ver: 2 File: crate/x86/src/instructions/mov/str_ops.rs
+
 use crate::cpu::X86Cpu;
 use crate::flags;
 use bus::Machine;
@@ -63,18 +64,23 @@ fn step_index(cpu: &mut X86Cpu, si: bool, di: bool, n: u32) {
     }
 }
 
-fn rep_count(cpu: &mut X86Cpu) -> Option<u32> {
-    if !cpu.prefixes.has_rep {
-        return Some(1);
-    }
-    let n = if cpu.prefixes.has_address_size {
+/// Счётчик REP по размеру адреса (0x67): ECX или CX.
+#[inline]
+fn rep_counter(cpu: &X86Cpu) -> u32 {
+    if cpu.prefixes.has_address_size {
         cpu.registers.ecx()
     } else {
         cpu.registers.cx() as u32
-    };
-    if n == 0 { Some(0) } else { Some(n) }
+    }
 }
 
+/// Надо ли выполнять итерацию: без REP — всегда, с REP — если счётчик != 0.
+#[inline]
+fn rep_active(cpu: &X86Cpu) -> bool {
+    !cpu.prefixes.has_rep || rep_counter(cpu) != 0
+}
+
+#[inline]
 fn rep_dec(cpu: &mut X86Cpu) {
     if !cpu.prefixes.has_rep {
         return;
@@ -86,44 +92,48 @@ fn rep_dec(cpu: &mut X86Cpu) {
     }
 }
 
+/// Вызывается ПОСЛЕ rep_dec. `stop` — досрочный выход CMPS/SCAS по ZF.
+#[inline]
+fn rep_finish(cpu: &mut X86Cpu, stop: bool) {
+    if !cpu.prefixes.has_rep || stop || rep_counter(cpu) == 0 {
+        return;
+    }
+    cpu.restart_after_iteration();
+}
+
 pub fn movsb(cpu: &mut X86Cpu, machine: &mut dyn Machine) {
-    let count = rep_count(cpu).unwrap_or(0);
-    if count == 0 {
+    if !rep_active(cpu) {
         return;
     }
     let src_seg = cpu.prefixes.segment_override.unwrap_or(cpu.registers.ds());
-    for _ in 0..count {
-        let src_addr = get_src_addr(cpu, src_seg);
-        let dst_addr = get_dst_addr(cpu, cpu.registers.es());
-        let val = machine.read_mem_u8(src_addr);
-        machine.write_mem_u8(dst_addr, val);
-        step_index(cpu, true, true, 1);
-        rep_dec(cpu);
-    }
+    let src_addr = get_src_addr(cpu, src_seg);
+    let dst_addr = get_dst_addr(cpu, cpu.registers.es());
+    let val = machine.read_mem_u8(src_addr);
+    machine.write_mem_u8(dst_addr, val);
+    step_index(cpu, true, true, 1);
+    rep_dec(cpu);
+    rep_finish(cpu, false);
 }
 
 pub fn movsw(cpu: &mut X86Cpu, machine: &mut dyn Machine) {
-    let count = rep_count(cpu).unwrap_or(0);
-    if count == 0 {
+    if !rep_active(cpu) {
         return;
     }
     let src_seg = cpu.prefixes.segment_override.unwrap_or(cpu.registers.ds());
     let is_32bit = cpu.prefixes.has_operand_size;
     let step = if is_32bit { 4u32 } else { 2u32 };
-
-    for _ in 0..count {
-        let src_addr = get_src_addr(cpu, src_seg);
-        let dst_addr = get_dst_addr(cpu, cpu.registers.es());
-        if is_32bit {
-            let val = machine.read_mem_u32(src_addr);
-            machine.write_mem_u32(dst_addr, val);
-        } else {
-            let val = machine.read_mem_u16(src_addr);
-            machine.write_mem_u16(dst_addr, val);
-        }
-        step_index(cpu, true, true, step);
-        rep_dec(cpu);
+    let src_addr = get_src_addr(cpu, src_seg);
+    let dst_addr = get_dst_addr(cpu, cpu.registers.es());
+    if is_32bit {
+        let val = machine.read_mem_u32(src_addr);
+        machine.write_mem_u32(dst_addr, val);
+    } else {
+        let val = machine.read_mem_u16(src_addr);
+        machine.write_mem_u16(dst_addr, val);
     }
+    step_index(cpu, true, true, step);
+    rep_dec(cpu);
+    rep_finish(cpu, false);
 }
 
 pub fn cmpsb(cpu: &mut X86Cpu, machine: &mut dyn Machine) {
@@ -136,136 +146,113 @@ pub fn cmpsw(cpu: &mut X86Cpu, machine: &mut dyn Machine) {
 }
 
 fn string_cmp(cpu: &mut X86Cpu, machine: &mut dyn Machine, width: u16) {
-    let count = match rep_count(cpu) {
-        Some(0) => return,
-        Some(n) => n,
-        None => 1,
-    };
+    if !rep_active(cpu) {
+        return;
+    }
     let repne = cpu.prefixes.rep_type == Some(0xF2);
     let repe = cpu.prefixes.rep_type == Some(0xF3);
     let src_seg = cpu.prefixes.segment_override.unwrap_or(cpu.registers.ds());
-
-    for _ in 0..count {
-        let src_addr = get_src_addr(cpu, src_seg);
-        let dst_addr = get_dst_addr(cpu, cpu.registers.es());
-
-        if width == 1 {
-            let src = machine.read_mem_u8(src_addr);
-            let dst = machine.read_mem_u8(dst_addr);
-            let (result, cf, of, af) = crate::instructions::alu::sub8(src, dst);
-            cpu.registers.set_flags(flags::compute_flags_u8(
-                cpu.registers.flags(),
-                result,
-                cf,
-                of,
-                af,
-                false
-            ));
-        } else if width == 2 {
-            let src = machine.read_mem_u16(src_addr);
-            let dst = machine.read_mem_u16(dst_addr);
-            let (result, cf, of, af) = crate::instructions::alu::sub16(src, dst);
-            cpu.registers.set_flags(flags::compute_flags_u16(
-                cpu.registers.flags(),
-                result,
-                cf,
-                of,
-                af,
-                false
-            ));
-        } else {
-            let src = machine.read_mem_u32(src_addr);
-            let dst = machine.read_mem_u32(dst_addr);
-            let (result, cf, of, af) = crate::instructions::alu::sub32(src, dst);
-            cpu.registers.set_flags(flags::compute_flags_u32(
-                cpu.registers.flags(),
-                result,
-                cf,
-                of,
-                af,
-                false
-            ));
-        }
-
-        step_index(cpu, true, true, width as u32);
-        rep_dec(cpu);
-
-        let zf = flags::test_zf(cpu.registers.flags());
-        if repe && !zf {
-            break;
-        }
-        if repne && zf {
-            break;
-        }
+    let src_addr = get_src_addr(cpu, src_seg);
+    let dst_addr = get_dst_addr(cpu, cpu.registers.es());
+    if width == 1 {
+        let src = machine.read_mem_u8(src_addr);
+        let dst = machine.read_mem_u8(dst_addr);
+        let (result, cf, of, af) = crate::instructions::alu::sub8(src, dst);
+        cpu.registers.set_flags(flags::compute_flags_u8(
+            cpu.registers.flags(),
+            result,
+            cf,
+            of,
+            af,
+            false,
+        ));
+    } else if width == 2 {
+        let src = machine.read_mem_u16(src_addr);
+        let dst = machine.read_mem_u16(dst_addr);
+        let (result, cf, of, af) = crate::instructions::alu::sub16(src, dst);
+        cpu.registers.set_flags(flags::compute_flags_u16(
+            cpu.registers.flags(),
+            result,
+            cf,
+            of,
+            af,
+            false,
+        ));
+    } else {
+        let src = machine.read_mem_u32(src_addr);
+        let dst = machine.read_mem_u32(dst_addr);
+        let (result, cf, of, af) = crate::instructions::alu::sub32(src, dst);
+        cpu.registers.set_flags(flags::compute_flags_u32(
+            cpu.registers.flags(),
+            result,
+            cf,
+            of,
+            af,
+            false,
+        ));
     }
+    step_index(cpu, true, true, width as u32);
+    rep_dec(cpu);
+    let zf = flags::test_zf(cpu.registers.flags());
+    rep_finish(cpu, (repe && !zf) || (repne && zf));
 }
 
 pub fn stosb(cpu: &mut X86Cpu, machine: &mut dyn Machine) {
-    let count = rep_count(cpu).unwrap_or(0);
-    if count == 0 {
+    if !rep_active(cpu) {
         return;
     }
-    for _ in 0..count {
-        let dst_addr = get_dst_addr(cpu, cpu.registers.es());
-        machine.write_mem_u8(dst_addr, cpu.registers.al());
-        step_index(cpu, false, true, 1);
-        rep_dec(cpu);
-    }
+    let dst_addr = get_dst_addr(cpu, cpu.registers.es());
+    machine.write_mem_u8(dst_addr, cpu.registers.al());
+    step_index(cpu, false, true, 1);
+    rep_dec(cpu);
+    rep_finish(cpu, false);
 }
 
 pub fn stosw(cpu: &mut X86Cpu, machine: &mut dyn Machine) {
-    let count = rep_count(cpu).unwrap_or(0);
-    if count == 0 {
+    if !rep_active(cpu) {
         return;
     }
     let is_32bit = cpu.prefixes.has_operand_size;
     let step = if is_32bit { 4u32 } else { 2u32 };
-
-    for _ in 0..count {
-        let dst_addr = get_dst_addr(cpu, cpu.registers.es());
-        if is_32bit {
-            machine.write_mem_u32(dst_addr, cpu.registers.eax());
-        } else {
-            machine.write_mem_u16(dst_addr, cpu.registers.ax());
-        }
-        step_index(cpu, false, true, step);
-        rep_dec(cpu);
+    let dst_addr = get_dst_addr(cpu, cpu.registers.es());
+    if is_32bit {
+        machine.write_mem_u32(dst_addr, cpu.registers.eax());
+    } else {
+        machine.write_mem_u16(dst_addr, cpu.registers.ax());
     }
+    step_index(cpu, false, true, step);
+    rep_dec(cpu);
+    rep_finish(cpu, false);
 }
 
 pub fn lodsb(cpu: &mut X86Cpu, machine: &mut dyn Machine) {
-    let count = rep_count(cpu).unwrap_or(0);
-    if count == 0 {
+    if !rep_active(cpu) {
         return;
     }
     let src_seg = cpu.prefixes.segment_override.unwrap_or(cpu.registers.ds());
-    for _ in 0..count {
-        let src_addr = get_src_addr(cpu, src_seg);
-        cpu.registers.set_al(machine.read_mem_u8(src_addr));
-        step_index(cpu, true, false, 1);
-        rep_dec(cpu);
-    }
+    let src_addr = get_src_addr(cpu, src_seg);
+    cpu.registers.set_al(machine.read_mem_u8(src_addr));
+    step_index(cpu, true, false, 1);
+    rep_dec(cpu);
+    rep_finish(cpu, false);
 }
 
 pub fn lodsw(cpu: &mut X86Cpu, machine: &mut dyn Machine) {
-    let count = rep_count(cpu).unwrap_or(0);
-    if count == 0 {
+    if !rep_active(cpu) {
         return;
     }
     let src_seg = cpu.prefixes.segment_override.unwrap_or(cpu.registers.ds());
     let is_32bit = cpu.prefixes.has_operand_size;
     let step = if is_32bit { 4u32 } else { 2u32 };
-
-    for _ in 0..count {
-        let src_addr = get_src_addr(cpu, src_seg);
-        if is_32bit {
-            cpu.registers.set_eax(machine.read_mem_u32(src_addr));
-        } else {
-            cpu.registers.set_ax(machine.read_mem_u16(src_addr));
-        }
-        step_index(cpu, true, false, step);
-        rep_dec(cpu);
+    let src_addr = get_src_addr(cpu, src_seg);
+    if is_32bit {
+        cpu.registers.set_eax(machine.read_mem_u32(src_addr));
+    } else {
+        cpu.registers.set_ax(machine.read_mem_u16(src_addr));
     }
+    step_index(cpu, true, false, step);
+    rep_dec(cpu);
+    rep_finish(cpu, false);
 }
 
 pub fn scasb(cpu: &mut X86Cpu, machine: &mut dyn Machine) {
@@ -278,135 +265,116 @@ pub fn scasw(cpu: &mut X86Cpu, machine: &mut dyn Machine) {
 }
 
 fn string_scas(cpu: &mut X86Cpu, machine: &mut dyn Machine, width: u16) {
-    let count = match rep_count(cpu) {
-        Some(0) => return,
-        Some(n) => n,
-        None => 1,
-    };
+    if !rep_active(cpu) {
+        return;
+    }
     let repne = cpu.prefixes.rep_type == Some(0xF2);
     let repe = cpu.prefixes.rep_type == Some(0xF3);
-
-    for _ in 0..count {
-        let dst_addr = get_dst_addr(cpu, cpu.registers.es());
-
-        if width == 1 {
-            let src = machine.read_mem_u8(dst_addr);
-            let (result, cf, of, af) = crate::instructions::alu::sub8(cpu.registers.al(), src);
-            cpu.registers.set_flags(flags::compute_flags_u8(
-                cpu.registers.flags(),
-                result,
-                cf,
-                of,
-                af,
-                false
-            ));
-        } else if width == 2 {
-            let src = machine.read_mem_u16(dst_addr);
-            let (result, cf, of, af) = crate::instructions::alu::sub16(cpu.registers.ax(), src);
-            cpu.registers.set_flags(flags::compute_flags_u16(
-                cpu.registers.flags(),
-                result,
-                cf,
-                of,
-                af,
-                false
-            ));
-        } else {
-            let src = machine.read_mem_u32(dst_addr);
-            let (result, cf, of, af) = crate::instructions::alu::sub32(cpu.registers.eax(), src);
-            cpu.registers.set_flags(flags::compute_flags_u32(
-                cpu.registers.flags(),
-                result,
-                cf,
-                of,
-                af,
-                false
-            ));
-        }
-
-        step_index(cpu, false, true, width as u32);
-        rep_dec(cpu);
-
-        let zf = flags::test_zf(cpu.registers.flags());
-        if repe && !zf {
-            break;
-        }
-        if repne && zf {
-            break;
-        }
+    let dst_addr = get_dst_addr(cpu, cpu.registers.es());
+    if width == 1 {
+        let src = machine.read_mem_u8(dst_addr);
+        let (result, cf, of, af) = crate::instructions::alu::sub8(cpu.registers.al(), src);
+        cpu.registers.set_flags(flags::compute_flags_u8(
+            cpu.registers.flags(),
+            result,
+            cf,
+            of,
+            af,
+            false,
+        ));
+    } else if width == 2 {
+        let src = machine.read_mem_u16(dst_addr);
+        let (result, cf, of, af) = crate::instructions::alu::sub16(cpu.registers.ax(), src);
+        cpu.registers.set_flags(flags::compute_flags_u16(
+            cpu.registers.flags(),
+            result,
+            cf,
+            of,
+            af,
+            false,
+        ));
+    } else {
+        let src = machine.read_mem_u32(dst_addr);
+        let (result, cf, of, af) = crate::instructions::alu::sub32(cpu.registers.eax(), src);
+        cpu.registers.set_flags(flags::compute_flags_u32(
+            cpu.registers.flags(),
+            result,
+            cf,
+            of,
+            af,
+            false,
+        ));
     }
+    step_index(cpu, false, true, width as u32);
+    rep_dec(cpu);
+    let zf = flags::test_zf(cpu.registers.flags());
+    rep_finish(cpu, (repe && !zf) || (repne && zf));
 }
 
 pub fn insb(cpu: &mut X86Cpu, machine: &mut dyn Machine) {
-    let count = rep_count(cpu).unwrap_or(0);
-    if count == 0 {
+    if !rep_active(cpu) {
         return;
     }
     let port = cpu.registers.dx();
-    for _ in 0..count {
-        let val = machine.in_port(port);
-        let dst_addr = get_dst_addr(cpu, cpu.registers.es());
-        machine.write_mem_u8(dst_addr, val);
-        step_index(cpu, false, true, 1);
-        rep_dec(cpu);
-    }
+    let val = machine.in_port(port);
+    let dst_addr = get_dst_addr(cpu, cpu.registers.es());
+    machine.write_mem_u8(dst_addr, val);
+    step_index(cpu, false, true, 1);
+    rep_dec(cpu);
+    rep_finish(cpu, false);
 }
 
 pub fn insw(cpu: &mut X86Cpu, machine: &mut dyn Machine) {
-    let count = rep_count(cpu).unwrap_or(0);
-    if count == 0 { return; }
+    if !rep_active(cpu) {
+        return;
+    }
     let port = cpu.registers.dx();
     let is_32bit = cpu.prefixes.has_operand_size;
     let step = if is_32bit { 4u32 } else { 2u32 };
-
-    for _ in 0..count {
-        let dst_addr = get_dst_addr(cpu, cpu.registers.es());
-        if is_32bit {
-            let val = machine.in_port32(port);
-            machine.write_mem_u32(dst_addr, val);
-        } else {
-            let val = machine.in_port16(port);
-            machine.write_mem_u16(dst_addr, val);
-        }
-        step_index(cpu, false, true, step);
-        rep_dec(cpu);
+    let dst_addr = get_dst_addr(cpu, cpu.registers.es());
+    if is_32bit {
+        let val = machine.in_port32(port);
+        machine.write_mem_u32(dst_addr, val);
+    } else {
+        let val = machine.in_port16(port);
+        machine.write_mem_u16(dst_addr, val);
     }
+    step_index(cpu, false, true, step);
+    rep_dec(cpu);
+    rep_finish(cpu, false);
 }
 
 pub fn outsb(cpu: &mut X86Cpu, machine: &mut dyn Machine) {
-    let count = rep_count(cpu).unwrap_or(0);
-    if count == 0 {
+    if !rep_active(cpu) {
         return;
     }
     let src_seg = cpu.prefixes.segment_override.unwrap_or(cpu.registers.ds());
     let port = cpu.registers.dx();
-    for _ in 0..count {
-        let src_addr = get_src_addr(cpu, src_seg);
-        let val = machine.read_mem_u8(src_addr);
-        machine.out_port(port, val);
-        step_index(cpu, true, false, 1);
-        rep_dec(cpu);
-    }
+    let src_addr = get_src_addr(cpu, src_seg);
+    let val = machine.read_mem_u8(src_addr);
+    machine.out_port(port, val);
+    step_index(cpu, true, false, 1);
+    rep_dec(cpu);
+    rep_finish(cpu, false);
 }
 
 pub fn outsw(cpu: &mut X86Cpu, machine: &mut dyn Machine) {
-    let count = rep_count(cpu).unwrap_or(0);
-    if count == 0 { return; }
+    if !rep_active(cpu) {
+        return;
+    }
     let src_seg = cpu.prefixes.segment_override.unwrap_or(cpu.registers.ds());
     let port = cpu.registers.dx();
     let is_32bit = cpu.prefixes.has_operand_size;
     let step = if is_32bit { 4u32 } else { 2u32 };
-
-    for _ in 0..count {
-        let src_addr = get_src_addr(cpu, src_seg);
-        if is_32bit {
-            let val = machine.read_mem_u32(src_addr);
-            machine.out_port32(port, val);
-        } else {
-            let val = machine.read_mem_u16(src_addr);
-            machine.out_port16(port, val);
-        }
-        step_index(cpu, true, false, step);
-        rep_dec(cpu);
+    let src_addr = get_src_addr(cpu, src_seg);
+    if is_32bit {
+        let val = machine.read_mem_u32(src_addr);
+        machine.out_port32(port, val);
+    } else {
+        let val = machine.read_mem_u16(src_addr);
+        machine.out_port16(port, val);
     }
+    step_index(cpu, true, false, step);
+    rep_dec(cpu);
+    rep_finish(cpu, false);
 }

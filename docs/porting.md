@@ -16,6 +16,11 @@ pub trait Peripheral {
 
 The `Display` trait (in `crate/bus/src/display.rs`) has an optional `pump_events()` method — override it to re-display the last frame during keyboard-wait suspend (used by `EmuWindow` to keep the window alive).
 
+> **Замечание**: на текущий момент `Peripheral::tick()`, `mem_read()`, `mem_write()` не вызываются
+> Motherboard автоматически (порты диспетчеризуются напрямую) — см. ERRORS.md #7.
+> Время-зависимые устройства (PIT/PIC/video) тактируются через `Machine::add_cycles()`
+> (такты CPU → тики → `advance`), НЕ через `tick()` — см. `docs/timing.md`.
+
 ### Steps
 
 1. **Create a new file** in `crate/bus/src/peripherals/` or in a subdirectory for complex peripherals (e.g. `video/`, `audio/`), e.g. `mouse.rs`
@@ -24,7 +29,7 @@ The `Display` trait (in `crate/bus/src/display.rs`) has an optional `pump_events
 4. **Initialize** in `Motherboard::new()`
 5. **Route I/O ports** in `Motherboard::in_port()` / `Motherboard::out_port()`
 6. **Route MMIO** in `Motherboard::read_mem_u8()` / `write_mem_u8()` if needed
-7. **Call `tick()`** from the main loop (`DosSystem::step_frame`) if the peripheral needs periodic updates
+7. **Time-driven devices**: add a step in `Motherboard::add_cycles()` (convert CPU cycles to device ticks; no host timers) — like PIT/PIC/video. For display-driven poll (keyboard), wire into `DosSystem::step_frame()` instead.
 
 ### Example: Peripheral with Port I/O
 
@@ -82,12 +87,28 @@ Device names are case-insensitive, ignore extensions (CON.TXT == CON), and strip
 
 All file handles 0–4 are pre-registered as character devices:
 
+## 8.3-алиасы и DOS-атрибуты (LFN)
+
+Хост может содержать длинные имена (`LONGFILENAME.TXT`), которые DOS-программы не видят. Файловая
+система решает это через `filesystem/attr.rs`:
+
+- **Генерация алиаса** — при первом листинге (FindFirst) `short_name()` создаёт детерминированный
+  8.3-алиас (`LONGFI~1.TXT`), сохраняет его в sidecar `<mount>/fs_attr.toml` и возвращает в DTA.
+- **Открытие по алиасу** — `host_name_for_alias()` находит реальный хост-файл; этот обратный поиск
+  подключён в единый резолвер `path::walk_alias()`. Благодаря этому `open "C:\LONGFI~1.TXT"` работает.
+- **Атрибуты** — AH=43h/AL=01 пишет атрибут в sidecar (`set_path_attributes()`); без явной записи
+  атрибут выводится из host-metadata. Hidden-файлы исключаются из FindFirst с attr=0.
+
+Правила для новых мест: не писать свои case-insensitive циклы и ручную генерацию коротких имён —
+используйте `path::split`/`walk`/`walk_alias` и `attr.rs`-хелперы. Служебные файлы sidecar
+(`fs_attr.toml`, `*.tmp`, `.rusn_write_probe`) невидимы гостю (листинг/open/create/delete).
+
 ## Registering a BIOS/DOS Interrupt Handler
 
 For software interrupts (INT 10h, 16h, 33h, etc.):
 
 1. **Create handler** in `crate/dos/src/interrupts/`
-   - New file for new interrupt groups (e.g., `mouse.rs` for INT 33h)
+   - New file for new interrupt groups (e.g., `mouse.rs` for INT 33h — ещё не реализован)
    - Or add to existing `bios.rs`, `dos.rs`, or `ems.rs`
 2. **Add to dispatch** in `crate/dos/src/interrupts/mod.rs`:
    ```rust
@@ -95,6 +116,8 @@ For software interrupts (INT 10h, 16h, 33h, etc.):
    mouse::handle_int33(sys);
    ```
 3. **Set IVT entry** in `crate/dos/src/ivt.rs` (CS=0xF000 + offset)
+
+> Обработчик по-прежнему вызывается через `dispatch(vector)` из `step_frame()` (после suspend/resume re-dispatch). Вектор без обработчика завершается фатальной остановкой `StopReport::Interrupt`; при желании мягкого поведения добавьте ветку в `interrupts/mod.rs`.
 
 ### Implementing Non-Blocking Keyboard Input
 
@@ -121,7 +144,7 @@ For INT 21h / AH=0Ah (used by most text programs):
 3. Handle: Enter → finalize, Backspace → delete last, Esc → clear, Ctrl+C → INT 23h
 4. Call `sys.suspend_for_key(0x21)` to wait for the next key
 
-`ConsoleInputState` in `system.rs` tracks: `active`, `buffer_seg`, `buffer_off`, `max_chars`, `current_count`.
+`ConsoleInputState` in `system/types.rs` tracks: `active`, `buffer_seg`, `buffer_off`, `max_chars`, `current_count`.
 
 ## EXEC (INT 21h/AH=4Bh) — дочерние процессы
 
@@ -131,7 +154,16 @@ For INT 21h / AH=0Ah (used by most text programs):
 4. Завершение ребёнка → `finish_child()` (восстановление снимка родителя из `parent_stack`).
 5. Код возврата — через INT 21h/AH=4Dh (`get_return_code`).
 
-## Adding a New Emulated System
+## Adding a New System Crate (x87 / standalone)
+
+For subsystems inside x86 (e.g. it's already there — the FPU):
+
+1. Create a subdirectory `crate/x86/src/fpu/` with `mod.rs` re-exporting public funcs
+2. Logic per file: `f80.rs` (value type), `arith/`, `convert/`, `state/`, `control.rs`, `esc/` (opcode dispatcher, per-D8..DF submodules)
+3. Wire into executor: for x87 ESC range (D8–DF) call `execute_esc(cpu, machine, opcode)` instead of a plain halt
+4. Termination/report: use `crate::stop::{halt, halt_modrm}`; diagnostics structs come from `emu_diag` (leaf crate)
+
+For standalone emulated systems (NES, Mega Drive, ...), the flow is:
 
 ### Structure
 
@@ -199,6 +231,7 @@ Not yet implemented — currently all features are always compiled.
 - `RUST_LOG=info` / `RUST_LOG=debug` / `RUST_LOG=trace` for logging
 - Opcode tracer writes to `logopcode.txt`
 - Use `X86Cpu::new_with_tracer("logopcode.txt")` for instruction-level debugging
+- Fatal stops print `emu_diag::StopReport::to_text()`; parse the JSON for machine-readable diagnostics (`StopReport::to_json()`)
 
 ## Testing
 
@@ -206,8 +239,11 @@ Not yet implemented — currently all features are always compiled.
 # Run all tests
 cargo test
 
-# Run x86 instruction tests only
+# Run x86 instruction tests only (no RUST_MIN_STACK needed)
 cargo test -p x86
+
+# Run DOS tests
+cargo test -p dos
 
 # Run with logging
 RUST_LOG=debug cargo test

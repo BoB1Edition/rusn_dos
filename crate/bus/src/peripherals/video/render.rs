@@ -1,7 +1,8 @@
+// Ver: 2 File: ./crate/bus/src/peripherals/video/render.rs
+
 use crate::peripherals::fonts_vga8x16::VGA_FONT_8X16;
 
 use super::VideoMemory;
-use super::types::VideoMode;
 
 impl VideoMemory {
     pub fn render_mode13(&self, palette: &[[u8; 3]; 256]) -> Vec<u32> {
@@ -33,18 +34,8 @@ impl VideoMemory {
     }
 
     pub fn blink_phase_on(&self) -> bool {
-        let frames = self.retrace_epoch.elapsed().as_nanos() / Self::FRAME_NS;
+        let frames = self.time_ns as u128 / Self::FRAME_NS;
         (frames % 32) < 16
-    }
-
-    pub fn blink_tick(&mut self) {
-        let on = self.blink_phase_on();
-        if on != self.blink_on {
-            self.blink_on = on;
-            if self.blink_enabled() && self.mode == VideoMode::Text80x25 {
-                self.dirty = true;
-            }
-        }
     }
 
     #[inline]

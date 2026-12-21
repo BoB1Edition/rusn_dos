@@ -1,6 +1,7 @@
-// Ver: 8 File: crate/dos/src/loader/com_loader.rs
+// Ver: 6 File: crate/dos/src/loader/com_loader.rs
 use bus::{Machine, Motherboard};
-use emu_config::{EnvironmentConfig, MachineConfig};
+use emu_config::{EnvironmentConfig, MachineConfig, TimeConfig};
+use x86::cpu::X86Cpu;
 
 use crate::consts::{DOS_MEMORY_SIZE, MAX_MCB_SEGMENT, MCB_SIGNATURE_LAST, MCB_SIGNATURE_NON_LAST};
 use crate::ivt::init_ivt;
@@ -20,21 +21,22 @@ impl ComLoader {
 
     pub fn exec(
         self,
-        no_log: bool,
+        cpu: X86Cpu,
         config: &MachineConfig,
+        time: &TimeConfig,
         env: &EnvironmentConfig,
         args: Vec<String>,
     ) -> Result<DosSystem, Box<dyn std::error::Error>> {
         const PSP_SEGMENT: u16 = 0x1000;
-        const ENV_SEGMENT: u16 = PSP_SEGMENT - 0x10;
         const CODE_OFFSET: u16 = 0x0100;
         const STACK_TOP: u16 = 0xFFFE;
-        let mut machine = Motherboard::new(DOS_MEMORY_SIZE);
+        let hz = cpu.model().cpu_hz_nz();
+        let mut machine = Motherboard::new(DOS_MEMORY_SIZE, hz);
         let env_segment =
             crate::loader::psp::build_environment_block(&mut machine, PSP_SEGMENT, env);
 
         let code_base = (PSP_SEGMENT as u32 * 16 + CODE_OFFSET as u32) as usize;
-        if code_base + self.data.len() > machine.memory.len() {
+        if self.data.len() + 0x100 > 0x10000 {
             return Err("COM file too large (>64KB)".into());
         }
         for (i, &byte) in self.data.iter().enumerate() {
@@ -58,8 +60,7 @@ impl ComLoader {
             owner: PSP_SEGMENT,
             size: com_paragraphs,
         };
-        let cpu = crate::loader::make_cpu(no_log)?;
-        let mut sys = DosSystem::new(machine, cpu, config.clone(), env.clone());
+        let mut sys = DosSystem::new(machine, cpu, config.clone(), time.clone(), env.clone());
         sys.first_mcb_segment = PSP_SEGMENT - 1;
         sys.dta_segment = PSP_SEGMENT;
         sys.dta_offset = 0x0080;
@@ -82,6 +83,7 @@ impl ComLoader {
         sys.cpu.registers.set_fs(PSP_SEGMENT);
         sys.cpu.registers.set_gs(PSP_SEGMENT);
         sys.cpu.registers.set_sp(STACK_TOP);
+        crate::loader::init_program_flags(&mut sys.cpu);
 
         log::info!(
             "Loaded .COM file: CS:IP={:04X}:{:04X}, SS:SP={:04X}:{:04X}, DS={:04X}",

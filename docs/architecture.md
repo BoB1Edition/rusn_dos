@@ -13,7 +13,7 @@ rusn_dos is a multi-system emulator written in Rust. Its primary target is IBM P
 │  x86 crate       80386 CPU decoder/executor                │
 │  bus crate       Machine, Cpu, Peripheral, Memory          │
 │  gui crate       minifb window, keyboard input             │
-│  emu_config      Config types (Resolution, Video, Sound…)  │
+│  emu_config      Config types (Resolution, Video, Sound…), load (TOML/JSON) │
 │  nes/megadrive/…  stubs                                   │
 └──────────────────────────────────────────────────────────┘
 ```
@@ -26,13 +26,13 @@ Defines abstract interfaces and concrete motherboard peripherals.
 
 | Module | Contents |
 |--------|----------|
-| `machine.rs` | `Machine` trait — memory, ports, interrupts, halt |
+| `machine.rs` | `Machine` trait — memory, ports, interrupts, halt + `cycles()`/`add_cycles()` (время) |
 | `cpu.rs` | `Cpu` trait — `step()`, `is_halted()`, `halt()` |
 | `memory.rs` | `Memory` — boxed-slice RAM, bounds-checked access |
-| `peripheral.rs` | `Peripheral` trait — `port_read/write`, `mem_read/write`, `tick` |
+| `peripheral.rs` | `Peripheral` trait — `port_read/write`, `mem_read/write`, `tick` (tick не диспетчеризуется; время — через `add_cycles`) |
 | `display.rs` | `Display` trait — window, key polling, pixel buffer |
-| `motherboard.rs` | `Motherboard` — `Memory` + `Keyboard` + `VideoMemory` + `Pic` + `Pit`, implements `Machine` |
-| `peripherals/` | `pic.rs` (8259), `pit.rs` (8253), `keyboard.rs` (8042), `video/` (VGA — core, dac, planar, render, peripheral, vbe, types), `fonts_vga8x16.rs` |
+| `motherboard.rs` | `Motherboard` — `Memory` + `Keyboard` + `VideoMemory` + `Pic` + `Pit` + `cycles`/`cpu_hz`, implements `Machine` |
+| `peripherals/` | `pic.rs` (8259A ×2 cascade), `pit.rs` (8254 — тайминг-модель), `keyboard.rs` (8042), `video/` (VGA — core, dac, planar, render, peripheral, vbe, types), `fonts_vga8x16.rs` |
 
 **Trait `Machine`** — the system bus that CPU uses to access memory, I/O ports, and interrupts:
 
@@ -46,6 +46,8 @@ pub trait Machine {
     fn handle_software_interrupt(&mut self, vector: u8) -> bool;
     fn is_halted(&self) -> bool;
     fn halt(&mut self);
+    fn cycles(&self) -> u64;          // такты машины (время)
+    fn add_cycles(&mut self, n: u64); // «прокрутить» n тактов → PIT/видео
 }
 ```
 
@@ -53,17 +55,29 @@ Default implementations provide `read_mem_u16/32`, `write_mem_u16/32`, `in_port1
 
 ### `x86` — CPU Core
 
-Full 80386+ real-mode CPU implementation (partial protected mode).
+Full 80386+ real-mode CPU implementation (partial protected mode) + software x87 FPU.
 
 | Module | Contents |
 |--------|----------|
 | `registers.rs` | `Registers` — EAX..EDX, ESI..EDI, EBP, ESP, EIP (32-bit), CS/DS/ES/SS/FS/GS, EFLAGS |
 | `flags.rs` | Flag constants (CF, PF, AF, ZF, SF, OF, IF, DF, TF, IOPL, NT), `compute_flags_u8/16/32()`, `compute_logical_flags_*()` |
-| `cpu.rs` | `X86Cpu` struct, `PrefixState` (66/67/0F/F2/F3/F0/seg overrides), instruction fetch, `Cpu` trait impl |
+| `cpu.rs` | `X86Cpu` struct, `PrefixState` (66/67/0F/F2/F3/F0/seg overrides), instruction fetch, `Cpu` trait impl, `intr_shadow_arm`/`inhibit_interrupts`, idle-HLT (`idle_hlt`), REP-перезапуск (`rep_restart`) |
 | `modrm.rs` | ModRM decoder with 16/32-bit addressing, SIB, segment defaults |
-| `executor.rs` | `execute(opcode)` and `execute_0f(opcode)` dispatch (single-byte + 0F prefix) |
-| `tracer.rs` | Instruction logging via `Tracer` trait — `FileTracer` + `NullTracer` |
+| `executor/` | `execute(opcode)` and `execute_0f(opcode)` dispatch (single-byte + 0F prefix) — `mod.rs`, `one.rs`, `two.rs` |
+| `timing.rs` | Instruction cost in cycles (T0.1.1): base + prefixes; `IDLE_CYCLES` для HLT |
+| `model.rs` | `CpuModel` + частоты (`cpu_hz_nz`, NonZeroU32) |
+| `tracer.rs` | Instruction logging via `Tracer` trait — `FileTracer` + `NullTracer`, format-aware (`TraceFormat`) |
+| `stop.rs` | Single fatal-stop point: `build`/`finish`/`halt`/`halt_modrm` → `emu_diag::StopReport` |
+| `fpu/` | x87 FPU: `f80.rs` (80-bit format), `arith/` (`types`, `util`, `basic`, `cmp`, `integer`), `convert/` (`int`, `float`, `bcd`), `state/` (`tag`, `fpu`), `control.rs`, `esc/` (`d8`, `d9`, `dc`, `dd`, `misc` — D8–DF dispatcher), `mod.rs` |
 | `instructions/` | 11 instruction category modules (`alu/` subdir, `mov/` subdir, `system/` subdir, `bit`, `shift`, `control`, `exchange`, `group`, `stack`) |
+
+### `emu_diag` — Diagnostics Leaf Crate
+
+Serializable-only leaf crate (no CPU/bus/DOS dependencies):
+
+| Module | Contents |
+|--------|----------|
+| `lib.rs` | Re-exports модулей (лист-крейт); `kind.rs` — `StopKind` (Opcode, Opcode0F, FpuEsc, Interrupt, Port, Mmio, ModelGate, …) + `EXIT_EMULATOR_STOP`; `snap.rs` — снапшоты RegsSnap/PrefixSnap/ModRmSnap/FpuRegSnap/FpuSnap/PortSnap/DosSnap; `report.rs` — `StopReport` `to_text()`/`to_json()` + `Display`; `format.rs` — `TraceFormat` (Default/Fixed; DosBox/Json stubs) и `StopFormat` (text/json) |
 
 ### `dos` — DOS Layer
 
@@ -71,14 +85,15 @@ Connects x86 CPU to DOS environment.
 
 | Module | Contents |
 |--------|----------|
-| `system.rs` | `DosSystem` — Motherboard + X86Cpu + FileSystem + EMS + DTA + suspend + `ProcessManager` + SYSVARS |
+| `system/` | `DosSystem` — Motherboard + X86Cpu + FileSystem + EMS + DTA + suspend (idle-HLT) + `ProcessManager` + SYSVARS (60:0026) + гостовые часы/бюджет кадра. Файлы: `mod.rs`, `ems.rs`, `types.rs`, `machine.rs`, `mem.rs`, `construct.rs`, `clock.rs`, `render.rs`, `step.rs`, `sysvars.rs` |
+| `calendar.rs` | Единый календарь DOS: Hinnant, `dos_date/time`, кламп 1980..2107, `parse_date` |
 | `process.rs` | `ProcessManager` — жизненный цикл EXEC: `start_child()`/`finish_child()`, `ParentSnapshot` (память+CPU+DTA+break_check+tracer), `current_psp` |
 | `ivt.rs` | IVT initialization (0x00000-0x003FF), internal handler routing via CS=0xF000 |
 | `interrupts/` | `dos/` (INT 21h subdir: dispatch, console, file_ops, dir, find, memory, exec, misc), `bios.rs` (INT 10h/12h/15h/16h/1Ah/08h), `ems.rs` (INT 67h EMS 4.0) |
 | `loader/` | `mod.rs` (dispatch COM/EXE, `load_executable`, `load_executable_in_place`, PSP-хелперы, `init_sysvars`), `com_loader`, `exe_loader`, `exe_header`, `psp` |
-| `filesystem/` | Multi-drive filesystem (`mod.rs`: `FileSystem` core; `types.rs`: `DiskDriver`, `DeviceKind`/`FileHandle`, `FoundFile`; `path.rs`: DOS→host path resolution + `resolve_device`; `device.rs`: handle I/O; `find.rs`: wildcard matching + 8.3 formatting + DTA search; `search.rs`: PATH/program-location search helpers) |
+| `filesystem/` | Multi-drive filesystem (`mod.rs`: `FileSystem` core + LFN/attr layer; `types.rs`: `DiskDriver`, `DeviceKind`/`FileHandle`, `FoundFile`, `SearchHeader`/`SearchContext`; `path.rs`: DOS→host path resolution — `split`/`walk`/`walk_alias`/`LastComponent` + `resolve_device`; `device.rs`: handle I/O; `find/`: wildcard matching + 8.3 formatting + DTA search + `system_time_to_dos_datetime[_tz]` (`mod.rs` — FindFirst/FindNext, `wildcard.rs` — маски/атрибуты, `time.rs` — DOS-дата/время); `search.rs`: PATH/program-location search helpers; `attr.rs`: sidecar DOS-атрибутов и персистентных 8.3-алиасов LFN) |
 | `bat/runner/` | BAT-интерпретатор: `exec.rs` (run_batch/exec_line/run_command/run_external), `commands.rs` (встроенные команды), `resolve.rs` (resolve_command, PATH), `flow.rs` (Flow), `types.rs` (BatConfig/ShellState/PumpFn), `util.rs` |
-| `mcb.rs` | DOS Memory Control Block allocator (allocate/free/modify/coalesce) |
+| `mcb/` | DOS Memory Control Block allocator (`mod.rs` — MCB + сигнатуры; `chain.rs` — init_memory_map/dump_chain; `alloc.rs` — allocate/free/coalesce; `modify.rs` — modify; `query.rs` — max_available/max_available_at) |
 | `consts.rs` | Memory size constants (DOS_MEMORY_SIZE, MCB, MAX_MCB_SEGMENT) |
 
 #### Key Structures in `DosSystem`
@@ -87,7 +102,7 @@ Connects x86 CPU to DOS environment.
 - **`suspended: Option<SuspendedCall>`** — non-blocking keyboard wait. When a DOS/BIOS function needs a key but the buffer is empty, the call is suspended and the main loop polls keys instead of busy-waiting.
 - **`console_input: ConsoleInputState`** — state for INT 21h / AH=0Ah (buffered input), tracks active flag, buffer address, max chars, current count.
 - **`process_manager: ProcessManager`** — EXEC state: `parent_stack: Vec<ParentSnapshot>`, `current_psp`, tracer management (`log_prefix`, `trace_enabled`). `start_child()` snapshots the parent (registers, tracer, DTA, MCB, console_input, break_check), loads the child in-place, creates a per-child tracer (`logopcode_<name>.txt`); `finish_child()` restores the parent and sets AX/CF for AH=4Dh.
-- **`sysvars_segment` / `sysvars_offset`** — List of Lists pointer (INT 21h/AH=52h). Filled by `init_sysvars()` (called from `loader::load_executable`): MCB chain segment, DPB/SFT/CDS pointers (stubs 0xFFFF:0xFFFF), sector size, boot drive, etc. at `60:0026`.
+- **`sysvars_segment` / `sysvars_offset`** — List of Lists pointer (INT 21h/AH=52h) at **`60:0026`**. Filled by `init_sysvars()` (called from `loader::load_executable`): MCB chain segment, DPB/SFT/CDS pointers (stubs 0xFFFF:0xFFFF), sector size, boot drive, extended memory.
 
 #### EXEC flow (`ProcessManager`)
 
@@ -106,22 +121,37 @@ File handles 0–4 are pre-registered as character devices:
 - 3 = AUX (COM1)
 - 4 = PRN (LPT1)
 
-Device names recognized: CON, NUL, COM1-4, LPT1-4, CLOCK$, EMMXXXX0, PRN, AUX. `resolve_device()` parses device names from DOS paths with path prefix and extension stripping. `match_pattern()` handles `*`/`?` wildcards. `format_83()` produces space-padded 8.3 names.
+Device names recognized: CON, NUL, COM1-4, LPT1-4, CLOCK$, EMMXXXX0, PRN, AUX. `resolve_device()` parses device names from DOS paths with path prefix and extension stripping. `match_pattern()` handles `*`/`?` wildcards. `format_83()` produces space-padded 8.3 names; for long host names the file system generates persistent 8.3 aliases (see `attr.rs`).
 
 ### `gui` — Window and Input
 
 minifb-based implementation of the `Display` trait. Tracks previous frame's keys to detect new presses. Keyboard mapping from minifb `Key` to DOS (scancode, ASCII) pairs via `minifb_to_dos()`. Implements `pump_events()` to re-display the last cached frame via `pump()` when 50ms have elapsed (keeps window alive during keyboard-wait suspend).
 
-### `emu_config` — Configuration Types
+### `emu_config` — Configuration Types and Loader
 
-Config types with serde deserialization:
-- `Resolution` — host window size
-- `MachineConfig` — A20, EMS, DPMI, disable_change_flags
-- `VideoConfig` — type + available_types
-- `SoundConfig` — type + available_types
-- `CpuConfig` — name, type, features
-- `DriverConfig` — letter, path, read_only
-- `EnvironmentConfig` — DOS environment variables (PATH/COMSPEC/PROMPT): `get()` (case-insensitive), `path_entries()` (PATH → `(drive, dir)` pairs)
+Config types with serde deserialization + the single config loader:
+
+- `Resolution` — host window size (устарел: размер игрового окна живёт в `[video]`, Q162=A)
+- `MachineConfig` — A20, EMS, XMS, UMB, DPMI, disable_change_flags
+- `VideoConfig` — type + available_types + width/height/scale/fullscreen/keep_aspect
+- `SoundConfig`, `CpuConfig` (model/fpu), `DriverConfig` (letter/path/read_only/mount_system)
+- `FilesystemConfig` — open_search/append_path/time_source/tz_offset_minutes/attr_store
+- `ShellConfig` — exe_search (Q138=A: cwd/path, без program_dir)
+- `TimeConfig` — deterministic/fps/base_date (T0.1.4)
+- `InterruptsConfig` — locked_vectors + pic_master_base/slave (фиксированы 08h/70h)
+- `RunConfig`, `ToolchainConfig`, `LogConfig`, `GuiConfig`, `PortsConfig`, `ProvidersConfig`
+- `EnvironmentConfig` — DOS environment variables (PATH/COMSPEC/PROMPT): keys normalized to
+  uppercase on parse (Б269), `get()` case-insensitive, duplicate keys resolved deterministically
+  with `log::warn` (Б271, Q144=A)
+- `load.rs` (T0.7.1, 30.11.2026) — format decided by content, not extension: JSON if the text
+  starts with `{`, otherwise TOML (`detect()`, Б99). `parse::<T>(&str)`, `read::<T>(&Path)`,
+  `read_if_exists::<T>(&Path)`; errors — typed `ConfigError::{Io,Toml,Json}` (`is_not_found()`).
+  Explicit `-c FILE` missing/broken — fatal (Q143=B, Б102); without `-c` a missing `config.toml`
+  means built-in defaults. All sections `deny_unknown_fields` (Q164) + `validate()`.
+  See [docs/config.md](config.md).
+
+PATH splitting for program search lives in the DOS filesystem (`dos::filesystem::path::parse_search_path`
+→ `(drive, dir)` pairs), used by `src/app.rs` and the BAT interpreter.
 
 ## Interrupt Handling Flow
 
@@ -134,19 +164,27 @@ Software Interrupt (INT n)
   │
   └─► DosSystem::dispatch() [via CpuBus]
         │
-        ├── INT 08h → bios.rs (PIT → chains to INT 1Ch)
+        ├── INT 08h → bios.rs (IRQ0: BDA тики 0x046C, midnight 0x0470,
+        │             цепочка INT 1Ch (если vector 1Ch установлен гостем и не suspended), EOI)
         ├── INT 09h → EOI only
         ├── INT 10h → bios.rs (Video)
         ├── INT 12h → bios.rs (Memory size)
         ├── INT 15h → bios.rs (Extensions, A20)
         ├── INT 16h → bios.rs (Keyboard)
-        ├── INT 1Ah → bios.rs (Clock)
-        ├── INT 1Ch → logged
+        ├── INT 1Ah → bios.rs (Clock: BDA read/set)
+        ├── INT 1Ch → logged (интернальный дефолт)
         ├── INT 20h → halt
         ├── INT 21h → dos.rs (DOS API, см. docs/dos-api.md)
         ├── INT 2Fh → dos.rs (Multiplex)
         ├── INT 67h → ems.rs (EMS 4.0)
         └── other → far call via IVT
+```
+
+Hardware IRQ path (время идёт тактами, P4):
+
+```
+add_cycles(n) ─► Pit::advance(ticks) ─► front IRQ0 ─► Pic::trigger_irq(0)
+DosSystem::step() ─► Ibis: pic.has_pending() → is_internal → raise_interrupt(08h)
 ```
 
 ### EXEC (INT 21h/AH=4Bh) в цикле
@@ -176,23 +214,21 @@ Note: The previous approach (saving/rewinding CS:IP:SP:SS:flags) has been replac
 
 ```
 step_frame(display):
-  budget = 50,000 instructions
-  while budget > 0 AND not halted:
-    if suspended:
-      pump_events(display)
-      poll display for keys
-      if key available:
-        re-dispatch suspended INT  // dispatch(vector)
-        render dirty frame
+  frame_cycles = cpu_hz / fps          // T0.1.5: бюджет в ТАКТАХ, не в инструкциях
+  while not stopped AND (cycles - start) < frame_cycles:
+    if suspended:                       // ожидание клавиши (idle-HLT)
+      step()                            // idle-квант: такты идут, guest-код не исполняется
+      every 256 idle: pump_events + poll keys + render dirty
+      if key available: resume + re-dispatch(original INT)   // dispatch(vector)
     else:
-      step()              // 1 CPU instruction + dispatch pending SWI
-    if exec_request:      // EXEC (AH=4Bh) из DOS-программы
-      start_child()
-    if program_terminated/halted AND parent pending:
-      finish_child()
-    tick_timer()        // every 910 ticks → check 54ms → IRQ0
-    every 256 steps: poll display for keys
-  if VRAM dirty: render frame, return
+      step()                            // 1 инструкция + цикли (timing::instruction_cycles)
+    if pending_interrupt: dispatch(vector); continue
+    if PIC has pending AND can_accept_intr:
+      internal-only while suspended (Б309) → acknowledge → raise_interrupt(vector)
+    if exec_request: start_child()
+    if child finished (is_stopped()/program_terminated) AND parent pending: finish_child()
+    every 256 steps: poll keys
+  if VRAM dirty: render frame
 ```
 
 ## Memory Map (Real Mode)
@@ -235,7 +271,7 @@ Supports five video modes:
 
 **VBE (VESA BIOS Extensions)**: Support for modes 101h (640×480×256), 103h (800×600×256), 105h (1024×768×256), 112h (24-bit). LFB at 0xE0000000 (VBE_LFB_SIZE = 1024×768×4). Bank switching via A0000 window. `vbe_info_block()` returns 256-byte VBE info block. `set_vbe_mode()` configures framebuffer.
 
-**VGA Input Status (port 0x3DA)**: `input_status_1()` simulates vertical/horizontal retrace timing using `retrace_epoch` (wall-clock). Resets `attr_flip_flop` on read (anti-tear).
+**VGA Input Status (port 0x3DA)**: `input_status_1()` simulates vertical/horizontal retrace timing progressing from CPU cycles (`video.advance_cycles`, Б298 — not wall-clock). Resets `attr_flip_flop` on read (anti-tear).
 
 Rendering pipeline:
 1. Text mode: `VideoMemory::render_text()` — renders 640×400 using CRTC start address, line offset, cursor position/scanline, attribute controller DAC mapping, and blinking.
@@ -251,8 +287,12 @@ Multi-drive virtual filesystem with:
 - **File handles**: 0–4 pre-registered as CON/CON/CON/AUX/PRN. File handles 5+ for disk files.
 - **Device I/O**: CON writes to stdout, NUL discards data, PRN/AUX logs, CLOCK$/EMMXXXX0 ignored
 - **`resolve_device()`**: Parses DOS device names with path prefix stripping, trailing colon support, extension stripping
+- **Path resolution** (`path.rs`): unified `split()` → `{drive, comps, absolute}`, `walk()`/`walk_alias()` walks components case-insensitively (with `..` clamping to root), `LastComponent::{MustExist, MayBeMissing}` for open vs create. Drive-relative paths (`C:FOO`) resolve against the drive's CWD (Б138).
+- **8.3-алиасы / LFN** (`attr.rs`): host files with long/uppercase-hostile names are presented to the guest as deterministic persistent short names (`LONGFILENAME.TXT` → `LONGFI~1.TXT`), generated on first directory listing and stored in sidecar `<mount>/fs_attr.toml` (or `./state/<disk>/fs_attr.toml` on read-only hosts). `host_name_for_alias()` maps an alias back to the real host file for open/chdir. Sidecar files (`fs_attr.toml`/`*.tmp`/`.rusn_write_probe`) are invisible and inaccessible to the guest.
+- **DOS-атрибуты** (`attr.rs`): INT 21h/AH=43h get/set — explicit attributes live in the sidecar; without an explicit entry the attribute is derived from host metadata (`host_attr_pub`), and directories always report 0x10. Hidden files are filtered out of `FindFirst` when attr=0.
 - **`match_pattern()`**: Recursive wildcard matcher (`*` and `?`) for FindFirst/FindNext
-- **`format_83()`**: Space-padded 8.3 filename formatting
+- **`format_83()` / DTA**: FindFirst fills the full DTA header (drive, 8.3 template with `*`→`?`, attr, `search_id`); search contexts are keyed by `search_id` (not DTA address) so FindNext survives DTA moves (Б262). `FoundFile.name_83` carries the 8.3 (alias) name.
+- **`system_time_to_dos_datetime[_tz]()`**: epoch → DOS date/time word pair with optional TZ offset; used by AH=57h and FindFirst.
 
 ### Motherboard (`crate/bus/src/motherboard.rs`)
 

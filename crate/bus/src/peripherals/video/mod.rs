@@ -1,3 +1,5 @@
+// Ver: 1 File: crate/bus/src/peripherals/video/mod.rs
+
 mod types;
 mod dac;
 mod core;

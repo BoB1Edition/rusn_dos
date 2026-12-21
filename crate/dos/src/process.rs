@@ -122,10 +122,10 @@ impl ProcessManager {
 
         sys.program_terminated = false;
         sys.exit_code = 0;
-        sys.cpu.halted = false;
-        sys.cpu.pending_interrupt = None;
+        sys.cpu.resume();
+        sys.cpu.stop = None;
         sys.cpu.prefixes.clear();
-        sys.cpu.inhibit_interrupts = false;
+        sys.cpu.reset_interrupt_shadow();
         sys.suspended = None;
         sys.console_input = ConsoleInputState::default();
 
@@ -155,10 +155,10 @@ impl ProcessManager {
 
             sys.cpu.registers = snap.registers;
             sys.cpu.tracer = snap.tracer;
-            sys.cpu.halted = false;
-            sys.cpu.pending_interrupt = None;
+            sys.cpu.stop = None;
+            sys.cpu.resume();
             sys.cpu.prefixes.clear();
-            sys.cpu.inhibit_interrupts = false;
+            sys.cpu.reset_interrupt_shadow();
 
             sys.dta_segment = snap.dta_segment;
             sys.dta_offset = snap.dta_offset;

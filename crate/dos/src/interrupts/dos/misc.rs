@@ -1,4 +1,4 @@
-// Ver: 5 File: crate/dos/src/interrupts/dos/misc.rs
+// Ver: 3 File: crate/dos/src/interrupts/dos/misc.rs
 use bus::Machine;
 use x86::flags;
 
@@ -163,101 +163,35 @@ pub fn get_country_info(sys: &mut DosSystem) {
     set_carry_flag(sys, false);
 }
 
-use std::time::{SystemTime, UNIX_EPOCH};
-
-/// INT 21h / AH=2Ah — Get System Date
+/// INT 21h/AH=2Ah — Get System Date. Q198=A: эпоха + такты, не хост.
 pub fn get_system_date(sys: &mut DosSystem) {
-    let secs = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs();
-
-    let days = secs / 86400;
-    // 1970-01-01 был четвергом (4). (days + 4) % 7 дает 0=Sun, 1=Mon...
-    let day_of_week = ((days + 4) % 7) as u8;
-
-    let mut year = 1970u16;
-    let mut days_remaining = days;
-
-    // Вычисляем год
-    loop {
-        let is_leap = (year % 4 == 0 && year % 100 != 0) || (year % 400 == 0);
-        let days_in_year = if is_leap { 366 } else { 365 };
-        if days_remaining < days_in_year {
-            break;
-        }
-        days_remaining -= days_in_year;
-        year += 1;
-    }
-
-    // Вычисляем месяц и день
-    let is_leap = (year % 4 == 0 && year % 100 != 0) || (year % 400 == 0);
-    let days_in_months = [
-        31,
-        if is_leap { 29 } else { 28 },
-        31,
-        30,
-        31,
-        30,
-        31,
-        31,
-        30,
-        31,
-        30,
-        31,
-    ];
-    let mut month = 1u8;
-    for &dim in &days_in_months {
-        if days_remaining < dim {
-            break;
-        }
-        days_remaining -= dim;
-        month += 1;
-    }
-    let day = (days_remaining + 1) as u8; // дни 1-based
-
-    // Записываем в регистры
-    sys.cpu.registers.set_cx(year);
-    sys.cpu.registers.set_dh(month);
-    sys.cpu.registers.set_dl(day);
-    sys.cpu.registers.set_al(day_of_week);
-    set_carry_flag(sys, false); // Успех, CF=0
-
-    log::info!(
-        "INT 21h / AH=2Ah: Get Date -> {:04}-{:02}-{:02} (dow={})",
-        year,
-        month,
-        day,
-        day_of_week
-    );
+    let (raw, _) = sys.guest_local_secs();
+    let secs = crate::calendar::clamp_to_dos_range(raw);
+    let days = secs.div_euclid(86_400);
+    let (y, m, d) = crate::calendar::civil_from_days(days);
+    let dow = crate::calendar::weekday_from_days(days);
+    sys.cpu.registers.set_cx(y as u16);
+    sys.cpu.registers.set_dh(m as u8);
+    sys.cpu.registers.set_dl(d as u8);
+    sys.cpu.registers.set_al(dow);
+    set_carry_flag(sys, false);
+    log::info!("INT 21h/2Ah: {:04}-{:02}-{:02} dow={}", y, m, d, dow);
 }
 
+/// INT 21h/AH=2Ch — Get System Time.
 pub fn get_system_time(sys: &mut DosSystem) {
-    let dur = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default();
-    let secs = dur.as_secs();
-    let secs_of_day = secs % 86400;
-
-    let hours = (secs_of_day / 3600) as u8;
-    let minutes = ((secs_of_day % 3600) / 60) as u8;
-    let seconds = (secs_of_day % 60) as u8;
-    // Сотые доли из миллисекунд остатка (0..=99)
-    let hundredths = (dur.subsec_millis() / 10) as u8;
-
-    sys.cpu.registers.set_ch(hours);
-    sys.cpu.registers.set_cl(minutes);
-    sys.cpu.registers.set_dh(seconds);
+    let (raw, hundredths) = sys.guest_local_secs();
+    let secs = crate::calendar::clamp_to_dos_range(raw);
+    // На границе клампа момент — целая секунда, сотые от тактов не имеют смысла.
+    let hundredths = if secs == raw { hundredths } else { 0 };
+    let sod = secs.rem_euclid(86_400);
+    sys.cpu.registers.set_ch((sod / 3600) as u8);
+    sys.cpu.registers.set_cl(((sod % 3600) / 60) as u8);
+    sys.cpu.registers.set_dh((sod % 60) as u8);
     sys.cpu.registers.set_dl(hundredths);
-    set_carry_flag(sys, false); // CF=0: функция всегда успешна
-
-    log::info!(
-        "INT 21h / AH=2Ch: Get Time -> {:02}:{:02}:{:02}.{:02}",
-        hours,
-        minutes,
-        seconds,
-        hundredths
-    );
+    set_carry_flag(sys, false);
+    log::info!("INT 21h/2Ch: {:02}:{:02}:{:02}.{:02}",
+        sod / 3600, (sod % 3600) / 60, sod % 60, hundredths);
 }
 
 pub fn break_check_handler(sys: &mut DosSystem) {

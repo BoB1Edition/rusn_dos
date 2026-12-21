@@ -1,3 +1,5 @@
+// Ver: 1 File: ./crate/bus/src/peripherals/video/peripheral.rs
+
 use super::VideoMemory;
 use crate::peripheral::Peripheral;
 

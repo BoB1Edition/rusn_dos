@@ -1,256 +1,313 @@
 # ERRORS.md — Найденные ошибки и проблемные места
 
-> Проверка по состоянию кода на 06.11.2026 (коммит e34ed4c «memory, mcb fix» + незакоммиченные правки process.rs/system.rs).
+> Проверка по состоянию кода на **19.12.2026** (ветка aibranch, коммит e200e15 «фикс»,
+> предшествующий 9452c41 «w6 close»). Период 13–19.12: IVT-трамплины/gate/IRET, FramePacer.
 > Пути и номера строк даны "как найдено" и могут сдвинуться при правках.
+> Реестр сквозной нумерации; свежие пункты нумеруются дальше от прошлых.
 
-## Статус предыдущего отчёта (03.11.2026)
+## Новые замечания (19.12.2026)
 
-- ✅ **ИСПРАВЛЕНО #5** — `resolve_offset()` теперь используется в `crate/x86/src/instructions/mov/imm.rs:127`.
-- ✅ **ИСПРАВЛЕНО #12** — `cf` в INC/DEC передаётся в `compute_flags_u32/u16` и больше не является мёртвой переменной.
-- ✅ **ИСПРАВЛЕНО #16** — поле `pattern` в `SearchContext` уже не существует (осталось только в этом разделе для истории).
-- ✅ **ИСПРАВЛЕНО #1 (частично)** — RCL/RCR переписаны на `u128` в `shift.rs` (5a75460); паники `1u64 << 64` больше нет.
-- ⚠️ **НЕ ИСПРАВЛЕНО** остальное; см. актуальные пункты ниже.
+### Прерывания: IVT-трамплины + gate + настоящий IRET (T0.3.1…T0.3.3) — РЕШЕНО
+
+- **Файлы:** `crate/dos/src/ivt.rs` (Ver 4; стабы/`NATIVE_VECTORS`/`EXCEPTION_VECTORS`),
+  `crate/x86/src/instructions/system/interrupt.rs` (Ver 4; `push_frame`/`fault`),
+  `crate/dos/src/system.rs` (Ver 23; gate/`run_native_service`), `crate/bus/src/machine.rs`
+  (Ver 3; `exception_unhandled`), `crate/x86/src/cpu.rs` (Ver 11; `pending_interrupt` удалён).
+- **Что было:** нативные обработчики вызывались из `step()` через
+  `handle_software_interrupt()`/`pending_interrupt` БЕЗ кадра (разные пути для
+  INT n и нативных сервисов); «внутренний» определялся по `CS=0xF000`; ожидание
+  клавиши — Rust-idle-цикл в `step_frame` с re-dispatch; цепочка 1Ch делалась
+  far-коллом вручную с guard'ом на парковку (Б309); INT1 — halt-заглушка (Б16);
+  неперехваченное исключение — «тихий» возврат/цикл.
+- **Что стало (закрытые пункты):**
+  - **T0.3.1–T0.3.3/Q231=B** — IVT трамплины `F000:0200..05FF` реальными
+    инструкциями; INT n всегда кладёт настоящий кадр (`push_frame`, R11);
+    нативный сервис исполняется по gate (CS:IP == вход стаба); возврат — настоящий
+    IRET. `pending_interrupt` удалён.
+  - **Q235=B** — статус-флаги результата пишутся в образ кадра (`run_native_service`),
+    IF/TF/DF/IOPL — из исходного кадра.
+  - **Q232=B/Q236=A** — неперехваченное исключение → `StopKind::ExceptionUnhandled`
+    (отчёт вместо тихого IRET/цикла); `Machine::exception_unhandled()`.
+  - **Б16/T0.3.5** — INT1 (0xF1) — настоящий debug trap (`software_interrupt(1)`),
+    прежний halt-stub закрыт; ignored-тест переведён в нормальный
+    (`int1_delivers_debug_trap`).
+  - **Б313** — цепочка 1Ch из 08h — стаб-инструкцией `int 1Ch` (ровно один тик).
+  - **Q234=B** — ожидание клавиши — реальный цикл `sti;hlt;jmp -4` в стабе 16h;
+    `suspended: Option<u8>`, Rust-ветка suspend в `step_frame` удалена (закрыт и
+    прежний «Б309 guard» как отдельный механизм — в HLT стаба guest-обработчик
+    1Ch не может бежать сам по себе).
+- **Тесты:** `ivt.rs` 8 юнит, `system.rs` юнит 13→24 (кадр/IRET/CF-патч/chain 1Ch/
+  ожидание 16h/исключения), `system_test.rs` — INT1.
+
+### Хост-цикл: FramePacer (`emu_host`, T0.1.8) — РЕШЕНО
+
+- **Файлы:** `crate/emu_host/` (новый крейт, юнит-тесты 5), `src/app.rs` (Ver 25),
+  `crate/dos/src/bat/runner/flow.rs` (Ver 4), `Cargo.toml` (root Ver 8).
+- **Что было:** троттлинг — `window.set_target_fps()` (minifb) + 10ms-`thread::sleep`
+  при ожидании клавиши; хост-FPS не синхронизирован с бюджетом тактов.
+- **Что стало:** `FramePacer::wait()` раз в конце итерации хост-цикла (жёсткая
+  сетка дедлайнов, догон до `MAX_LAG_FRAMES=4`, сброс при паузе хоста).
+  Единственное легальное применение `Instant` (P4); `DosSystem` о крейте не знает.
+
+### Новые lint-замечания (к уже открытым #47–#50)
+
+Вывод `cargo clippy --workspace` (19.12.2026) всё ещё не чист. Количество по
+классам: `collapsible_if` ≈19, `manual div_ceil` ≈6, `manual is_multiple_of` ≈5,
+`too_many_arguments` ≈6, `needless`-касты ≈7, `identical/неэффективные операции` ≈6,
+`useless format width` ≈3, `manual Range::contains` ≈5, «if можно через while let» 1,
+неиспользуемые `machine`/`addr`/`dh`/`mut` в fpu/modrm/render, `Default for Keyboard`
+не реализован, а также new: **unused workspace dependency `toml`/`serde_json`
+в корневом Cargo.toml** (объявлены в workspace.dependencies, но крейты их тянут
+сами). Внутренние места сдвинулись — см. #49/#50 и поиск по коду.
+
+## Новые замечания (13.12.2026)
+
+### Время: PIT 8254 + PIC 8259A + такты CPU + гостовые часы — РЕШЕНО
+
+- **Файлы:** `crate/bus/src/peripherals/pit.rs` (Ver 2), `pic.rs` (Ver 5),
+  `motherboard.rs` (Ver 8, `cycles`/`cpu_hz`/`add_cycles`),
+  `crate/x86/src/timing.rs` (новый), `crate/x86/src/model.rs` (Ver 3, `cpu_hz_nz`),
+  `crate/dos/src/system.rs` (Ver 16), `crate/dos/src/calendar.rs` (новый),
+  `crate/emu_config/src/lib.rs` (Ver 12: `TimeConfig`, базы PIC),
+  `crate/dos/src/interrupts/bios.rs` (INT 1Ah/08h), `misc.rs` (2Ah/2Ch).
+- **Что было:** PIT — wall-clock заглушка на `port_read` (младший байт host-ms),
+  таймер доставлял INT 08h напрямую из `tick_timer()` (~54ms); PIC —
+  `get_next_interrupt()` мёртв; дата/время — дубли важного алгоритма в find.rs и
+  misc.rs; RDTSC возвращал 0; INT 1Ah/01h игнорировался; `step_frame` крутил
+  фиксированные 50 000 инструкций; host-время использовалось внутри модели.
+- **Что стало (закрытые пункты):**
+  - **#4** — PIC-цепочка построена: фронт PIT канала 0 → `pic.trigger_irq(0)` →
+    арбитраж в `step()` → `raise_interrupt(08h)` → `handle_int08` (BDA + EOI).
+    `get_next_interrupt()` заменён на `pending_vector()`/`acknowledge()`
+    (каскад, spurious IRQ7, EOI-ротация, ICW/OCW). Прямой доставки INT 08h нет (Q194=A).
+  - **#6** — дубли расчёта даты/високосного года: `calendar.rs` (Hinnant),
+    потребляется find.rs и misc.rs; `MAX 1980..2107` кламп, TZ-сдвиг (Б297).
+  - **#14/RDTSC** — `0F 31` возвращает `machine.cycles()` (Б14), не 0.
+  - **INT 1Ah/00h** — BDA `0x046C` + midnight `0x0470` (Q197=A); **01h** — запись.
+  - **Б41-дуальность PIT tick** — удалены оба `tick()` (inherent + трейтовый);
+    PIT тактируется из `Motherboard::add_cycles`.
+  - P4: модель не использует `Instant` (кроме эпохи `base_date`/недетерминированного режима).
+- **Тесты:** `pit.rs` 9 юнит, `pic.rs` 11, `motherboard.rs` 3, `system.rs` 13
+  (IRQ0→BDA, бюджет кадра, idle-HLT, Б309), `calendar.rs` 7, `cycles_test.rs` 5.
+
+### 47. `cargo clippy` — заглушки-крейты тянут неиспользуемую зависимость `bus`
+
+- **Файлы:** `crate/{nes,megadrive,snes,jvm,saturn,dreamcast}/Cargo.toml` (`bus = { path = "../bus" }`)
+- **Severity:** LOW (lint; проявляется как 6 × `unused dependency 'bus'` в выводе сборки)
+- **Исправление:** либо удалить зависимость, либо заменить на dev-dependency,
+  либо начать наконец использовать `bus` в скелетах систем.
+
+### 48. `emu_config` manifest — semver-метаданные у `toml`
+
+- **Файл:** `crate/emu_config/Cargo.toml` — `toml = "1.2.3+spec-1.1.0"`
+- **Severity:** LOW (предупреждение сборки)
+- **Исправление:** `"1.2.3"` (метаданные `+spec…` игнорируются серым компилятором).
+
+### 49. x86 style-warnings (clippy/rustc)
+
+- **Severity:** LOW
+- `modrm.rs:85,185` — `let mut base_val = 0u32;` (перезаписывается до чтения) → `let mut base_val;`
+
+> ✅ RESOLVED при разбиении `arith/` и `esc/`+`convert/` (19.12.2026):
+> `fpu/arith.rs:316` (mut sticky), `fpu/convert.rs:418` (mut sig), `fpu/convert.rs`
+> (лишние `as u32`, BCD-циклы), `fpu/esc.rs:510` (`dispatch_df` → `_machine`/`_addr`).
+
+### 50. `bus` style-warnings
+
+- **Файл:** `crate/bus/src/peripherals/video/render.rs:106` — `dh` не используется
+  в `scale_into_rect` → `_dh` (был #18; до сих пор).
+
+## Новые замечания (13.12.2026) — закрочки периода 30.11–13.12
+
+- ✅ **#5 (RESOLVED)** — `run_window()` РЕАЛИЗОВАН (`src/app.rs`): `Win` и запуск без
+  подкоманды открывают окно и крутят `pump_events()`; `todo!()` убран.
+- ✅ **#20 (RESOLVED)** — `--mount X=PATH[,ro|rw]` обрабатывается:
+  `App::upsert_mount()` добавляет/перезаписывает диск, `R=` = разрешение
+  зарезервированной буквы (`mount_system`). Применяется через `apply_cli_overrides`
+  (`src/main.rs`).
+- ✅ **#9 (RESOLVED)** — `self.suspended.take().unwrap()` заменён на
+  `if let Some(call) = self.suspended.take() { ... }` (system.rs).
+- ✅ **#37 (OBSOLETED)** — бюджет «инструкций» убран: `step_frame()` исполняет бюджет
+  тактов; ожидание клавиши — idle-кванты (Q219=B, время идёт, guest-код нет).
+- Дежурный тик BDA и EOI при парковке продолжают работать; цепочка INT 1Ch в
+  guest-код во время `suspended` отложена (Б309, фикс 13.12.2026 в `bios.rs`).
+
+## Статус предыдущего отчёта (30.11.2026)
+
+- ✅ **ИСПРАВЛЕНО #1** — RCL/RCR UB (`u128`), **#2** — SHLD/SHRD imm-0 no-op.
+- ✅ **ИСПРАВЛЕНО #4** — PIC: полный каскад, подключён (см. выше).
+- ✅ **ИСПРАВЛЕНО #5** — `run_window()` реализован.
+- ✅ **ИСПРАВЛЕНО #6** — дубли даты: `calendar.rs`.
+- ✅ **ИСПРАВЛЕНО #8** — `inhibit_interrupts` shadow.
+- ✅ **ИСПРАВЛЕНО #9** — unwrap в suspend/resume (см. выше).
+- ✅ **ИСПРАВЛЕНО #12** — CF в INC/DEC.
+- ✅ **ИСПРАВЛЕНО #14** — `modify` grow: `max_available_at`.
+- ✅ **ИСПРАВЛЕНО #16** — неиспользуемый импорт MCB_SIGNATURE_LAST.
+- ✅ **ИСПРАВЛЕНО #19** — константы ENV_SEGMENT удалены.
+- ✅ **ИСПРАВЛЕНО #20** — `--mount` работает.
+- ✅ **ИСПРАВЛЕНО #29** — `leave()` 32-bit.
+- ✅ **ИСПРАВЛЕНО #38** — RUST_MIN_STACK не нужен.
+- ✅ **ИСПРАВЛЕНО #39** — начальные GDTR/IDTR = 0xFFFF.
+- ✅ **ИСПРАВЛЕНО #40** — AH=29h (parse filename) переписан.
+- ⚠️ остальное — см. актуальные пункты ниже.
+
+## Актуальные пункты
 
 ## Критические (CRITICAL)
 
-### 1. ~~UB в RCL/RCR: `1u64 << 64` при 32-bit rotate-through-carry~~ — ИСПРАВЛЕНО (5a75460)
-
-- **Файл:** `crate/x86/src/instructions/shift.rs`
-- **Severity:** CRITICAL (была)
-- **Описание:** Раньше при `width == 32` переменная `wide = 64`, и `(1u64 << wide) - 1` — UB (паника `attempt to shift left with overflow`). Теперь RCL/RCR используют `u128` (`bits as u128`, маска `(1u128 << n) - 1`) — UB отсутствует.
-- **Воспроизведение:** `0x66 0xD3 0xD0` (RCL eax, cl) — больше не паникует.
-
-### 2. UB в SHLD/SHRD: `>> (32 - imm)` при `imm = 0`
-
-- **Файл:** `crate/x86/src/instructions/bit.rs:16,31,52,67,88,103,124,139`
-- **Severity:** CRITICAL
-- **Описание:** Условие `imm > 31` / `shift > 31` пропускает `imm = 0`. Тогда `(32 - 0) = 32`, и `u32 >> 32` — UB (паника в debug). Аналогично для 16-битного варианта: `u16 >> 16` при `imm = 0`.
-- **Затрагивает:** `shld_imm`, `shld_cl`, `shrd_imm`, `shrd_cl` — все 4 функции, обе ширины.
-- **Исправление:** Использовать `wrapping_shr(32 - imm)`/`wrapping_shl` или ветку `if imm == 0 { src }`.
+> Критических ошибок нет. Обе UB-проблемы shift/rotate закрыты.
 
 ## Высокие (HIGH)
 
 ### 3. Bounds check: `text_buffer[idx]` без валидации cursor_row/cursor_col
 
-- **Файл:** `crate/dos/src/interrupts/bios.rs:98` (INT 10h/AH=08h) и `:400` (`tty_write`)
-- **Severity:** HIGH
-- **Описание:** `idx = cursor_row as usize * 80 + cursor_col as usize` считается без проверки диапазона. Если guest напрямую пишет в CRTC регистры (0x0E/0x0F) без `sync_cursor_from_crtc()`, значения могут выйти за `text_buffer` (16384) — паника.
-- **Исправление:** Заменить на `.get(idx).copied().unwrap_or(0)`.
+- **Файл:** `crate/dos/src/interrupts/bios.rs:401-403` (`tty_write`), `:97` (INT 10h/AH=08h)
+- **Severity:** HIGH (открыт)
+- **Описание:** `idx = cursor_row as usize * 80 + cursor_col as usize` считается без
+  проверки диапазона. Если guest пишет напрямую в CRTC (0x0E/0x0F) без
+  `sync_cursor_from_crtc()`, значения могут выйти за `text_buffer` — паника.
+- **Исправление:** `.get(idx).copied().unwrap_or(0)`.
 
-### 4. PIC — цепочка прерываний мёртва
-
-- **Файл:** `crate/bus/src/peripherals/pic.rs`
-- **Severity:** HIGH
-- **Описание:** `Pic::get_next_interrupt()` нигде не вызывается. Таймер (IRQ0) доставляет INT 08h напрямую через `raise_interrupt()`. Поля `master_irr`/`master_isr`/`slave_irr`/`slave_isr` остаются мёртвым кодом.
-- **Исправление:** Либо подключить в цикл материнской платы, либо удалить.
-
-### 5. `run_window` — заглушка при запуске без подкоманды
-
-- **Файл:** `src/main.rs:141-143`
-- **Severity:** MEDIUM (паника убрана, команда не реализована)
-- **Описание:** `Commands::Win` и запуск без подкоманды вызывают `run_window()` — заглушка `Ok(())`. Запуск `rusn_dos` без подкоманды молча завершается с кодом 0, окно не открывается.
-- **Исправление:** Реализовать `run_window` (запуск конфига без программы) или убрать команду `Win`.
-
-### 6. Дублирование расчёта даты/високосного года (2 копии)
-
-- **Файлы:**
-  - `crate/dos/src/filesystem/find.rs:189` (`system_time_to_dos_datetime`)
-  - `crate/dos/src/interrupts/dos/misc.rs:169` (`get_system_date`)
-- **Severity:** HIGH
-- **Описание:** Алгоритм `epoch seconds → (year, month, day)` повторён в двух местах почти дословно. Любое исправление бага в одном не применяется к другому.
-- **Исправление:** Вынести в общую функцию в новый модуль `crate/dos/src/datetime.rs`.
-
-### 7. `Peripheral` trait — вся диспетчеризация мёртва
+### 7. `Peripheral` trait — диспетчеризация tick/mem/mem_write мёртва
 
 - **Файл:** `crate/bus/src/peripheral.rs`
-- **Severity:** HIGH
-- **Описание:** `peripheral.tick()`, `mem_read()`, `mem_write()` никогда не вызываются Motherboard; I/O порты вызываются напрямую (`keyboard.port_read()` и т.д.).
-- **Исправление:** Либо перейти на трейт-диспетчеризацию, либо удалить неиспользуемые методы.
-
-### 8. `inhibit_interrupts` сбрасывается в конце той же инструкции
-
-- **Файл:** `crate/x86/src/cpu.rs:194-196`
-- **Severity:** HIGH
-- **Описание:** Поле `inhibit_interrupts` (подавление прерываний после MOV SS / POP SS) выставляется в `mov_sreg_rm16` (mov/imm.rs:43) и `pop_ss` (stack.rs:60), но `X86Cpu::step()` сбрасывает его в самом конце **той же** инструкции. Инвариант x86 «прерывания подавлены до начала следующей инструкции» нарушен — `tick_timer()` никогда не видит флаг выставленным.
-- **Воспроизведение:** `cargo test -p x86 --test mov_test` → `mov_sreg_and_ss_inhibit` FAILED; `cargo test -p x86 --test stack_test` → `segment_push_pop_and_pop_ss_inhibits` FAILED.
-- **Исправление:** Не сбрасывать в конце `step()` — сбрасывать перед проверкой в `tick_timer`/`raise_interrupt` (т.е. флаг должен жить до завершения следующей инструкции). Это regress-баг, которого не было при 5ad1eb2^ (введён в 5ad1eb2 «teletype»).
+- **Severity:** HIGH (открыт; значимость снизилась)
+- **Описание:** `tick()`, `mem_read()`, `mem_write()` не вызываются Motherboard
+  (порты диспетчеризуются напрямую). PIT/PIC больше НЕ используют `tick()`
+  (тактируются из `add_cycles`), но трейт-методы остались неиспользуемыми.
+- **Исправление:** либо перейти на трейт-диспетчеризацию, либо удалить методы.
 
 ## Средние (MEDIUM)
 
-### 9. Небезопасный `unwrap()` в системе suspend/resume
-
-- **Файл:** `crate/dos/src/system.rs:292`
-- **Severity:** MEDIUM
-- **Описание:** `self.suspended.take().unwrap().vector` — если `suspended == None` при `key == Some`, будет паника. Инвариант хрупкий.
-- **Исправление:** `match self.suspended.take() { Some(s) => self.dispatch(s.vector), None => { /* лог */ } }`.
-
 ### 10. Прямой вывод в stdout в production коде
 
-- **Файлы:**
-  - `crate/dos/src/interrupts/dos/console.rs:125` — `println!()`
-  - `crate/dos/src/interrupts/bios.rs:405-408` — `print!()` в `tty_write`
-- **Severity:** MEDIUM
-- **Описание:** Вывод минуя логгер; в оконном режиме не виден, в консольном засоряет.
+- **Файлы:** `crate/dos/src/interrupts/dos/console.rs:125` — `println!()`;
+  `bios.rs:407-414` — `print!()` в `tty_write`
+- **Severity:** MEDIUM (в консольном режиме засоряет, в оконном не виден)
+- **Исправление:** перевести на логгер / буфер окна.
 
 ### 11. Смешанные типы ошибок
 
-- **Severity:** MEDIUM
-- **Описание:** `Result<T, Box<dyn Error>>` в main.rs/app.rs, `Result<T, String>` в filesystem/runner, вообще без Result в обработчиках прерываний.
-- **Исправление:** Единый тип ошибки для проекта.
+- **Описание:** `Result<T, Box<dyn Error>>` в src/, `Result<T, String>` в
+  filesystem/runner, вообще без Result в обработчиках прерываний.
+- **Исправление:** единый тип ошибки.
 
 ### 12. Дублирование read/write helper'ов в group.rs
 
-- **Файл:** `crate/x86/src/instructions/group.rs:419-454`
-- **Severity:** MEDIUM
-- **Описание:** `read16/32`, `write8/16/32` дублируют `read_rm*`/`write_rm*` из alu/util.
-- **Исправление:** Использовать общие функции из `alu::util`.
+- **Файл:** `crate/x86/src/instructions/group.rs:438-452` (`write16`/`read16`)
+- **Severity:** MEDIUM — дублируют `read_rm16`/`write_rm16` из `alu/util.rs`.
+- **Исправление:** использовать `alu::util`.
 
 ### 13. `INT 21h AH=48h` c `BX=0` обрабатывается неверно
 
-- **Файлы:** `crate/dos/src/interrupts/dos/memory.rs:9-11`, `crate/dos/src/mcb.rs:59-99`
+- **Файлы:** `crate/dos/src/interrupts/dos/memory.rs:8-29`, `crate/dos/src/mcb/`
 - **Severity:** MEDIUM
-- **Описание:** По DOS, `AH=48h BX=0` означает «выделить самый большой доступный блок». Здесь `paragraphs = 0`: `mcb::allocate` попадает в `mcb.size >= 0` (всегда true), при `size > 1` разрезает блок на дегенеративный нулевой блок (`owner=0x0001, size=0`) и возвращает сегмент без данных. BX при этом не заполняется максимальным размером.
-- **Исправление:** В `allocate_memory_handler` обрабатывать BX=0 отдельно: `ax=max, cf=0, bx=max`.
-
-### 14. `modify` grow возвращает неверный «максимальный размер» в Err
-
-- **Файл:** `crate/dos/src/mcb.rs:208-219`
-- **Severity:** MEDIUM
-- **Описание:** При `mcb.signature == LAST` или невалидной подписи возвращается `Err(mcb.size)` — только размер текущего блока, без учёта следующего свободного. `memory.rs:51-55` ставит AX=0x08 и BX=max, но max занижен относительно того, что вернул бы `max_available_at`.
-- **Исправление:** Всегда возвращать `Err(max_available_at(...))`.
+- **Описание:** `BX=0` («выделить самый большой блок») трактуется буквально:
+  `paragraphs=0` → дегенеративный нулевой блок; `BX` не заполняется максимумом.
+- **Исправление:** в `allocate_memory_handler` обработать BX=0 отдельно:
+  `ax=max, cf=0, bx=max`.
 
 ### 15. Чрезмерно публичный API
 
-- **Severity:** MEDIUM
-- **Описание:**
-  - `crate/dos/src/filesystem/types.rs` — `DeviceKind`, `FileHandle` — `pub` → `pub(crate)`
-  - `crate/dos/src/filesystem/path.rs` — `resolve_device()` — `pub` → `pub(crate)`
-  - `crate/dos/src/filesystem/find.rs` — `system_time_to_dos_datetime()` — `pub` → `pub(crate)`
-  - `crate/x86/src/tracer.rs:60` — `struct NullTracer` — `pub` → `pub(crate)`
-  - `crate/dos/src/consts.rs:3-8` — все `pub const` — `pub` → `pub(crate)`
-  - `crate/x86/src/instructions/alu/core.rs:151,157` — `pub enum Width`, `pub enum Op` — `pub` → `pub(crate)`
-  - `crate/bus/src/memory.rs:6,20` — `struct Memory`, `fn from_slice()` — `pub` → `pub(crate)`
+- **Severity:** MEDIUM — `filesystem/types.rs` (`DeviceKind`, `FileHandle`),
+  `path.rs` (`resolve_device`), `find.rs` (`system_time_to_dos_datetime`),
+  `tracer.rs` (`NullTracer`), `consts.rs` (`pub const`), `alu/core.rs`
+  (`Width`, `Op`), `memory.rs` (`Memory`, `from_slice`) — местами `pub` → `pub(crate)`.
 
-## Низкие (LOW) — warnings компилятора
+### 41. `execute_esc` при #NM и unmasked-исключении делает `halted = true` вместо исключения
 
-### 16. Неиспользуемый импорт `MCB_SIGNATURE_LAST`
+- **Файл:** `crate/x86/src/fpu/esc.rs`
+- **Severity:** MEDIUM (для real-mode DOS-приложений без FPU-интенсивности некритично)
+- **Описание:** CR0.EM/TS (#NM) и незамаскированное исключение → halt+лог, а не
+  доставка #NM через IRQ/исключение. Сознательное упрощение.
 
-- **Файл:** `crate/dos/src/loader/psp.rs:2`
-- **Исправление:** В `psp.rs` используется только `MCB_SIGNATURE_NON_LAST` (в `build_environment_block`), а `MCB_SIGNATURE_LAST` — нет. Убрать из импорта (warning подтверждён `cargo build`).
+### 43. INT 21h/AH=71h (LFN API) не подключён к диспетчеру
 
-### 17. `base_val = 0u32` — присвоение, перезаписываемое до чтения
+- **Файл:** `crate/dos/src/interrupts/dos/dispatch.rs` — файловый слой готов
+  (персистентные 8.3-алиасы, открытие/поиск по ним), диспетчер AH=71h → CF=1/AX=1.
+- **Исправление:** разобрать AH=71h/AL=00h-0Fh на существующие `FileSystem`-методы.
 
-- **Файл:** `crate/x86/src/modrm.rs:85,185`
+## Низкие (LOW)
+
+### 17. `base_val = 0u32` в `modrm.rs` (два места)
+
+- **Файл:** `crate/x86/src/modrm.rs:85,185` — присвоение, перезаписываемое до чтения.
 - **Исправление:** `let mut base_val;`.
 
 ### 18. Неиспользуемый параметр `dh` в `scale_into_rect`
 
-- **Файл:** `crate/bus/src/peripherals/video/render.rs:115`
-- **Исправление:** `_dh` или использовать. Функция также имеет `clippy::too_many_arguments` (10/7).
-
-### 19. Неиспользуемые константы `ENV_SEGMENT` (2 шт.)
-
-- **Файлы:** `crate/dos/src/loader/com_loader.rs:29`, `crate/dos/src/loader/exe_loader.rs:79`
-- **Исправление:** Убрать (окружение собирается через `build_environment_block`, константа не используется).
-
-### 20. Мёртвый код в `src/app.rs` и `src/main.rs`
-
-- `src/app.rs:248` — `fn init_drivers()` никогда не вызывается (заменена на `make_drivers()`).
-- `src/main.rs:23` — флаг `--mount` объявлен, но нигде не читается.
-- `src/main.rs:3` — неиспользуемый импорт `log::info` (в `main.rs` используется только `log::debug!`).
-- **Исправление:** Удалить `init_drivers`; либо подключить `cli.mount`, либо убрать флаг; убрать импорт.
-
-### 21. ~~Мёртвые поля/функции в незакоммиченных правках~~ — УТВЕРЖДЕНО ИСПОЛЬЗОВАНИЕ
-
-- **Файлы:** `crate/dos/src/system.rs` (`init_sysvars()`, `sysvars_segment`, `sysvars_offset`), `crate/dos/src/process.rs` (`current_psp`)
-- **Статус 06.11.2026:** WIP стал реальностью:
-  - `init_sysvars()` вызывается из `loader/mod.rs:55` (`load_executable()`), сегмент хранится в `sysvars_segment/offset` и читается в INT 21h/AH=52h (dispatch.rs:137-147).
-  - `current_psp` читается в INT 21h/AH=50h/51h/62h (dispatch.rs) и используется как владелец MCB в `memory.rs` (AH=48h).
-- Снять пункт либо переформулировать в «проверить необходимость pub».
+- **Файл:** `crate/bus/src/peripherals/video/render.rs:106` — `_dh`; 11 параметров
+  (`clippy::too_many_arguments`).
 
 ### 22. `init_memory_map()` — мёртвый код
 
-- **Файл:** `crate/dos/src/mcb.rs:36`
-- **Описание:** `init_memory_map` нигде не вызывается — все загрузчики вручную строят цепочку MCB (`prog_mcb`/`free_mcb` в com_loader.rs/exe_loader.rs). Удалить или подключить.
+- **Файл:** `crate/dos/src/mcb/chain.rs:9` — не вызывается нигде (цепочка MCB строится
+  вручную в загрузчиках). Удалить или подключить.
 
-## Полный список из отчёта 03.11, требующий повторной сверки (часть — устарела)
+### 30. `mov_rm16_sreg`/`mov_sreg_rm16` — только 16-битные формы
 
-Пункты с прежней нумерацией (до реорганизации этого документа). Нумерация идёт от старого файла ERRORS.md.
+- **Файл:** `crate/x86/src/instructions/mov/imm.rs:8-54`. 32-битные (0F 8E/8C)
+  в защищённом режиме не реализованы. Низкий приоритет.
 
-- #14 (чрезмерный pub API) — актуально, см. пункт 15 выше.
-- #22 (лишние касты) — по-прежнему в `bit.rs:30,66,102,138,183`, `file_ops.rs:125`, `bios.rs:482,502`.
-- #23 (`needless_range_loop`) — `dac.rs:5,44`, `planar.rs:51,171`, `file_ops.rs:102`.
-- #24 (`manual_memcpy`) — `dac.rs:41-43`.
-- #25 (`manual_is_multiple_of`) — 10 мест: `filesystem.rs` (после дробления — `filesystem/find.rs:…`), `misc.rs:184,194`, `flags.rs:63`, `core.rs:323,359`, `system.rs` и т.д. (`cargo clippy` насчитал 10).
-- #26 (`identity_op`) — `planar.rs:48`, `registers.rs:95`, `misc.rs:110`.
-- #27 (`collapsible_if`) — `system.rs:275-285` по-прежнему.
-- #28 (платформенные заглушки) — 6 крейтов JVM/NES/SNES/MegaDrive/Saturn/Dreamcast с `step()/load_rom()/load_class()` и `log::info!("...not yet implemented")`.
-- #29 (`leave()` — только 16-bit) — **УСТАРЕЛО**: `leave()` теперь обрабатывает 32-битный случай (control.rs:269-279) — добавлено в «91b10fa». Пункт можно закрыть.
-- #30 (`mov_rm16_sreg`/`mov_sreg_rm16` — только 16-bit) — по-прежнему только 16-битные формы в `mov/imm.rs:8-54`.
-- #31 (BSR/BSF и AAA/AAS отсутствуют, INT1/WAIT — заглушки) — подтверждено: `executor.rs` не содержит 0x37/0x3F/0F BC/0F BD; `int1` в `interrupt.rs:58` ставит `halted=true`; `wait` в `misc.rs:16` — no-op.
-- #32 (в `bus` и `dos` нет тестов) — подтверждено: `cargo test -p bus` → 0 тестов, `cargo test -p dos` → 0 тестов.
+### 36. `mcb::dump_chain` на каждый сбой AH=48/49/4A
 
-## Новые/изменившиеся проблемы в EXEC / MCB (коммиты 93605c5, e34ed4c + незакоммичены)
+- **Файлы:** `crate/dos/src/interrupts/dos/memory.rs` — засоряет логи. → `log::trace`.
 
-### 33. EXEC: не обнуляются Entry-регистры ребёнка
+### 42. Трансцендентные x87 отсутствуют
 
-- **Файлы:** `crate/dos/src/process.rs:130-137`, `crate/dos/src/loader/com_loader.rs:167-186`, `crate/dos/src/loader/exe_loader.rs:320-339`
-- **Severity:** MEDIUM
-- **Описание:** При загрузке ребёнка через `load_in_place` устанавливаются CS/IP/SS/SP/DS/ES/FS/GS/DTA, но **AX/BX/CX/DX/SI/DI/BP не обнуляются** — ребёнок видит регистры родителя. По DOS при запуске программы регистры AX=BX=CX=DX=SI=DI=BP=0.
-- **Воспроизведение:** `TESTEXEC.COM` → `[7] Entry regs AX BX CX DX SI DI BP SP: 4B00 0171 0000 0161 0000 0000 0000 FFFA` (AX=4B00 — код от EXEC родителя, BX/DX — мусор от родителя).
-- **Исправление:** В обоих `load_in_place` обнулить AX/BX/CX/DX/SI/DI/BP перед запуском.
+- **Файл:** `crate/x86/src/fpu/arith.rs`, `esc.rs` — FSIN/FCOS/FSINCOS/FPTAN/
+  FPATAN/F2XM1/FYL2X/FYL2XP1 (→ `StopKind::FpuEsc`). Блокер для COUNT-приложений
+  с тригонометрией.
 
-### 34. EXEC: TESTEXEC.ASM параметрический блок нестандартного размера
+### 44. Атрибуты не различаются по хост-файлу: хранятся в sidecar
 
-- **Файл:** `test/testexec.asm` / `app/test/testexec.asm` (PB_ENV объявлен как `DW 0, 0` — 8 байт вместо стандартных 2+2)
-- **Severity:** LOW (баг теста, а не эмулятора)
-- **Описание:** Стандартный блок параметров EXEC: `+0 env(dw), +2 cmd(off), +4 cmd(seg), +6 fcb1, +8 fcb1s, +0A fcb2, +0C fcb2s`. Перекрытия нет — тест заполняет команду вручную в `MAIN` (MOV PB_CMD), а не литералой в `.data`, поэтому фактический размер блока корректен; лишнее слово `DW 0,0` ничего не ломает, но нестандартно. `cmd=016D:0000` в логе соответствует корректно собранному блоку.
-- **Исправление:** `DW 0` (одно слово) для соответствия спецификации.
+- **Файл:** `crate/dos/src/filesystem/attr.rs` — AH=43h/AL=01 пишет только в
+  `fs_attr.toml`; при «голом» хосте атрибут выводится из host-metadata и не
+  переживает копирование без sidecar. Согласованное упрощение.
 
-### 35. EXE загрузка: `e_maxep` не влияет на распределение памяти
+### 45. `AttrStore::flush()` — best-effort merge при внешнем изменении sidecar
 
-- **Файл:** `crate/dos/src/loader/exe_loader.rs` (`exec`: `mem_paragraphs = MAX_MCB_SEGMENT - PSP_SEGMENT`; `load_in_place`: `required_paragraphs = 0x10 + prog_paragraphs`)
-- **Severity:** MEDIUM
-- **Описание:** В `load_in_place` размер BSS = `e_minep * 16`, а рекомендуемый максимум распределения из `e_maxep` игнорируется; PSP:02 (размер блока) равен `required_paragraphs` вместо `min(e_maxep, свободно)`. Часть программ, рассчитывающих на `e_maxep`, могут вести себя неверно.
-- **Исправление:** Учитывать `e_maxep` при вычислении `mem_paragraphs` и `required_paragraphs`.
+- **Файл:** `crate/dos/src/filesystem/attr.rs:170` — сбои записи молча теряются
+  (только `log::debug`); без локов. Документировать однопользовательский режим.
 
-### 36. MCB: `dump_chain` вызывается в обработчиках INT 21h при каждой ошибке
+### 46. Ignored-тесты x86 «WRONG-BEHAVIOR / NOT-FIXED»
 
-- **Файлы:** `crate/dos/src/interrupts/dos/memory.rs:26,39,54`
-- **Severity:** LOW
-- **Описание:** При любой ошибке AH=48/49/4A выводится полная цепочка MCB через `log::debug`. Это засоряет логи и неинформативно при штатных отказах. Оставить только на `log::trace`/`RUST_LOG=debug` по запросу.
+- **Файлы:** `crate/x86/tests/` — alu 1, group 2, stack 1 = **4 ignored**
+- Б13/T2.1.3 `arpl_in_real_mode_should_ud`; T0.3.7 `fe_ff_invalid_encodings_should_ud`
+  (FE /2, FF /7) и `pop_rm_invalid_reg_should_ud` (8F /1); Б203/T2.2.2 `das_*`.
+- Все осознанные; регрессию не ломают. **Б16 (INT1)** закрыт 19.12 — переведён
+  в нормальный тест `int1_delivers_debug_trap`.
 
-### 37. `tick_timer` с `executed += 1` в ветке `suspended`
+### 47–50. Lint-замечания (новые, 13.12.2026)
 
-- **Файл:** `crate/dos/src/system.rs:293`
-- **Severity:** LOW
-- **Описание:** В ветке ожидания клавиши счётчик `executed` инкрементируется без выполнения инструкции — бюджет звездца (`INSTR_BUDGET == 50_000`) тратится попусту в ожидании ввода. Косметика.
-- **Исправление:** Использовать отдельный счётчик кадров.
+См. выше: unused `bus` в 6 заглушках, semver-метаданные `toml` в emu_config,
+style-warnings в x86 (modrm/fpu/esc) и bus (render). Плюс старые clippy-пункты
+#23–#27 (`needless_range_loop`, `manual_memcpy`, `manual_is_multiple_of`,
+`identity_op`, `collapsible_if`) — частично ушли в рефакторингах, точные места сдвинулись.
 
-## X86 тесты: требуют `RUST_MIN_STACK`
+## Остались валидными пункты из более ранних отчётов
 
-### 38. Stack overflow x86-тестов (нехватка стека потока теста)
+- **#28** — 6 крейтов JVM/NES/SNES/MegaDrive/Saturn/Dreamcast — заглушки.
+- **#31** — BSF/BSR (0F BC/BD) и IMUL 0F AF отсутствуют (→ `StopKind::Opcode0F`);
+  WAIT (0x9B) — no-op. INT1 (0xF1) 19.12.2026 РЕАЛИЗОВАН как debug trap
+  (`software_interrupt`→IVT[1]) — из этого пункта удалён.
+- **#33** — EXEC: Entry-регистры ребёнка (AX..BP) не обнуляются (флаги — IF|0x02,
+  TF/DF сброшены ч/з `init_program_flags`). `loader/mod.rs::finalize_child_context`.
+- **#34** — `test/testexec.asm:20-23` `PB_ENV DW 0,0` — нестандартный 8-байтовый
+  блок (безвреден).
+- **#35** — EXE: `e_maxep` парсится, но не влияет на распределение
+  (`exe_loader.rs:103,268`).
 
-- **Severity:** LOW (инфраструктура)
-- **Описание:** `cargo test -p x86` без `RUST_MIN_STACK` падает с `thread ... has overflowed its stack` в `control_test`, `group_test`, `system_test`: `Motherboard::new` аллоцирует полноразмерный `VideoMemory` (несколько сотен KB→MB) в стеке потока теста. `RUST_MIN_STACK=16777216 cargo test` решает проблему.
-- **Исправление:** Задать больший стек (`#[ctor]` или `RUST_MIN_STACK`) в тестовом harness либо уменьшить инициализацию видеопамяти в тестовых платах.
-
-### 39. Начальное состояние GDTR/IDTR не соответствует железу
-
-- **Файл:** `crate/x86/src/cpu.rs:57-60` (`X86Cpu::new`: `gdtr_limit: 0`, `idtr_limit: 0`)
-- **Severity:** LOW
-- **Описание:** На реальном 80386+ после сброса GDTR.limit = 0xFFFF, GDTR.base = 0 (та же логика для IDTR). Здесь оба лимита инициализируются = 0. Как следствие `extended_test::lgdt_lidt_sgdt_smsw_live_on_cpu` падает: `SGDT [0x4000]` пишет лимит 0 вместо ожидаемого 0xFFFF (`read_mem_u16(0x4000) == 0xFFFF` не выполняется).
-- **Исправление:** В `X86Cpu::new` задать `gdtr_limit: 0xFFFF`, `idtr_limit: 0xFFFF` (база 0).
-
-## Итог
+## Итог (19.12.2026)
 
 | Категория | Кол-во |
 |-----------|--------|
-| CRITICAL | 1 (SHLD/SHRD; RCL/RCR исправлен) |
-| HIGH | 5 |
-| MEDIUM | 9 |
-| LOW | 12 |
-| clippy стиль | ~65 (10 manual_is_multiple_of, 8 unnecessary_cast, 5 collapsible_if, 5 manual_div_ceil, 4 too_many_arguments …) |
-| Частичная реализация | 8 |
-| X86 тестов падает (без RUST_MIN_STACK) | 3 бинаря (control/group/system) |
-| X86 тестов падает (реальные баги) | 3 теста в 2 проблемах (SGDT/GDTR, inhibit_interrupts ×2) |
+| CRITICAL | 0 (было 2; RCL/RCR и SHLD/SHRD закрыты) |
+| HIGH | 2 (#3 bounds, #7 Peripheral) — было 4; закрыты #4 PIC, #6 дата, Б16 INT1 |
+| MEDIUM | 7 (#10, #11, #12, #13, #15, #41, #43) |
+| LOW | #17, #18, #22, #30, #36, #42, #44, #45, #46 + lint #23–#27 и новые (#47–#50 + классы 19.12) |
+| Актуальные из старого | #28, #31, #33, #34, #35 |
+| Закрыто в период 13–19.12 | **Б16 INT1, T0.3.x трамплины/gate/IRET, FramePacer** (+ ранее #4, #5, #6, #9, #20, #37, RDTSC Б14, INT 1Ah, calendar Q200) |
+| Тестов падает (workspace) | 0 (468 passed; +4 ignored WRONG-BEHAVIOR в x86) |
+| Тестов по крейтам | x86 212 юнит + 70 инт (+4 ign); dos 44 юнит + 42 инт; bus 27; emu_config 28; emu_diag 5; emu_host 5; bin 35 |
+| clippy | не чист (стиль + unused deps, см. #47–#50 и классы 19.12) |

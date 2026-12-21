@@ -1,5 +1,5 @@
-// Ver: 1 File: crate/dos/src/loader/psp.rs
-use crate::consts::{MCB_SIGNATURE_LAST, MCB_SIGNATURE_NON_LAST};
+// Ver: 2 File: crate/dos/src/loader/psp.rs
+use crate::consts::MCB_SIGNATURE_NON_LAST;
 use crate::mcb::MCB;
 use bus::Machine;
 use emu_config::EnvironmentConfig;

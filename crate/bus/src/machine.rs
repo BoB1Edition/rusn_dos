@@ -1,4 +1,4 @@
-// Ver: 1 File: crate/bus/src/machine.rs
+// Ver: 3 File: crate/bus/src/machine.rs
 
 /// Трейт Machine (Системная шина / Материнская плата).
 /// CPU не должен знать о том, как устроена память или периферия.
@@ -38,17 +38,18 @@ pub trait Machine {
     /// Аппаратное прерывание от устройства (таймер, клавиатура).
     fn trigger_irq(&mut self, irq_line: u8);
 
-    /// Программное прерывание (инструкция INT).
-    /// Возвращает `true`, если эмулятор обработал прерывание
-    /// внутренне (например, INT 21h → DOS API).
-    /// Возвращает `false`, если нужно прыгать по адресу из IVT.
-    fn handle_software_interrupt(&mut self, _vector: u8) -> bool {
+    /// Вектор исключения не перехвачен гостем: сработает BIOS-заглушка.
+    /// x86 не знает раскладку IVT — отвечает система (Q236=A).
+    /// Дефолт false: голая машина (тесты x86) всегда кладёт настоящий кадр.
+    fn exception_unhandled(&self, _vector: u8) -> bool {
         false
     }
 
     // === Состояние системы ===
     fn is_halted(&self) -> bool;
     fn halt(&mut self);
+    fn cycles(&self) -> u64;
+    fn add_cycles(&mut self, n: u64);
 
     fn in_port16(&mut self, port: u16) -> u16 {
         let lo = self.in_port(port) as u16;

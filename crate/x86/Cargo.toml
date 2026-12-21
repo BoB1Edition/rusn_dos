@@ -1,8 +1,11 @@
+# Ver: 2 File: ./crate/x86/Cargo.toml
+
 [package]
 name = "x86"
-version = "0.1.0"
-edition = "2024"
+edition.workspace = true
+rust-version.workspace = true
 
 [dependencies]
-bus = { version = "0.1.0", path = "../bus" }
-log = { version = "0.4.33", features = ["std"] }
+bus = { workspace = true }
+emu_diag = { workspace = true }
+log = { version = "0.4.35", features = ["std"] }

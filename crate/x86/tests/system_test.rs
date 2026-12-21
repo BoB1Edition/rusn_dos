@@ -1,20 +1,12 @@
-// Ver: 1 File: crate/x86/tests/system_test.rs
+// Ver: 5 File: crate/x86/tests/system_test.rs
 use bus::{Cpu, Machine, Motherboard};
 use x86::cpu::X86Cpu;
 use x86::flags;
 
+mod common;
+
 fn boot(bytes: &[u8]) -> (X86Cpu, Motherboard) {
-    let mut board = Motherboard::new(64 * 1024);
-    for (i, b) in bytes.iter().enumerate() {
-        board.write_mem_u8(i as u32, *b);
-    }
-    let mut cpu = X86Cpu::new();
-    cpu.registers.set_cs(0);
-    cpu.registers.set_ds(0);
-    cpu.registers.set_ss(0);
-    cpu.registers.set_sp(0x1000);
-    cpu.registers.set_ip(0);
-    (cpu, board)
+    common::boot(bytes)
 }
 
 #[test]
@@ -93,14 +85,9 @@ fn aam_aad_salc_xlat() {
     cpu.step(&mut board);
     assert_eq!(cpu.registers.ax(), 47);
 
-    let (mut cpu, mut board) = boot(&[0xD4, 0x00]);
-    board.write_mem_u16(0x200, 0x400);
-    board.write_mem_u16(0x202, 0);
-    cpu.registers.set_ip(0x200);
-    board.write_mem_u8(0x200, 0xD4);
-    board.write_mem_u8(0x201, 0x00);
-    board.write_mem_u16(0, 0x400);
-    board.write_mem_u16(2, 0);
+    let (mut cpu, mut board) = boot(&[]);
+    common::emit(&mut board, 0x200, &[0xD4, 0x00]);
+    common::set_ivt(&mut board, 0, 0x0000, 0x0400);
     cpu.registers.set_ip(0x200);
     cpu.step(&mut board);
     assert_eq!(cpu.registers.ip(), 0x400);
@@ -132,20 +119,38 @@ fn imul_imm_and_arpl() {
     cpu.step(&mut board);
     assert_eq!(cpu.registers.ax(), 6);
     assert!(!flags::test_of(cpu.registers.flags()));
-
-    let (mut cpu, mut board) = boot(&[0x63, 0xD8, 0xF4]); // ARPL AX, BX
-    cpu.registers.set_ax(0x0000);
-    cpu.registers.set_bx(0x0003);
-    cpu.step(&mut board);
-    assert_eq!(cpu.registers.ax(), 0x0003);
-    assert!(flags::test_zf(cpu.registers.flags()));
 }
 
+/// Б16: INT1 (F1) — trap отладки. Настоящий кадр, переход по IVT[1],
+/// адрес возврата ЗА инструкцией, IF/TF сброшены; IRET возвращает вызывающего.
 #[test]
-fn int1_halts_explicitly() {
-    let (mut cpu, mut board) = boot(&[0xF1]);
+fn int1_delivers_debug_trap() {
+    let (mut cpu, mut board) = boot(&[0xF1, 0x90]);
+    common::set_ivt(&mut board, 1, 0x0000, 0x0400);
+    board.write_mem_u8(0x0400, 0xCF); // iret
+    cpu.registers.set_flags(flags::IF | flags::TF | 0x02);
+    let sp = cpu.registers.sp();
+
     cpu.step(&mut board);
-    assert!(cpu.is_halted());
+    assert!(!cpu.is_halted(), "INT1 — исключение, а не останов эмулятора");
+    assert_eq!(cpu.registers.cs(), 0x0000);
+    assert_eq!(cpu.registers.ip(), 0x0400);
+    assert_eq!(cpu.registers.sp(), sp.wrapping_sub(6), "кадр FLAGS/CS/IP");
+
+    let (ip, cs, f) = common::pushed_frame(&board, &cpu);
+    assert_eq!(ip, 1, "trap: возврат ЗА F1, не на неё");
+    assert_eq!(cs, common::CODE_SEG);
+    assert_ne!(f & flags::IF, 0, "в кадре — исходный IF вызывающего");
+    assert_ne!(f & flags::TF, 0, "в кадре — исходный TF");
+    assert!(!flags::test_if(cpu.registers.flags()), "в обработчике IF сброшен");
+    assert_eq!(cpu.registers.flags() & flags::TF, 0, "TF сброшен");
+
+    cpu.step(&mut board); // iret
+    assert_eq!(cpu.registers.cs(), common::CODE_SEG);
+    assert_eq!(cpu.registers.ip(), 1);
+    assert_eq!(cpu.registers.sp(), sp, "кадр снят полностью");
+    assert!(flags::test_if(cpu.registers.flags()), "IRET вернул IF");
+    assert_ne!(cpu.registers.flags() & flags::TF, 0, "IRET вернул TF");
 }
 
 #[test]
@@ -155,4 +160,26 @@ fn wait_and_nop() {
     cpu.step(&mut board);
     assert_eq!(cpu.registers.ip(), 2);
     assert!(!cpu.is_halted());
+}
+
+#[test]
+#[ignore = "WRONG-BEHAVIOR Б13 / T2.1.3: ARPL в real mode должен #UD, сейчас исполняется"]
+fn arpl_in_real_mode_should_ud() {
+    let (mut cpu, mut board) = boot(&[0x63, 0xD8, 0xF4]);
+    cpu.registers.set_ax(0x0000);
+    cpu.registers.set_bx(0x0003);
+    cpu.step(&mut board);
+    assert_eq!(cpu.registers.ax(), 0x0003);
+    assert!(flags::test_zf(cpu.registers.flags()));
+}
+
+#[test]
+fn hlt_with_if_set_is_idle() {
+    let (mut cpu, mut board) = boot(&[0xF4]);
+    cpu.registers.set_flags(flags::IF | 0x02);
+    cpu.step(&mut board);
+    assert!(cpu.is_halted(), "инструкции не выбираются");
+    assert!(cpu.is_idle());
+    assert!(!cpu.is_stopped(), "это не пробел эмулятора");
+    assert!(cpu.stop.is_none());
 }

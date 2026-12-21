@@ -1,4 +1,4 @@
-// Ver: 1 File: crate/dos/src/lib.rs
+// Ver: 3 File: crate/dos/src/lib.rs
 
 pub mod consts;
 pub mod filesystem;
@@ -17,3 +17,4 @@ pub use filesystem::{DiskDriver, FileSystem};
 pub use system::{DosSystem, EmsState};
 pub mod bat;
 pub mod process;
+pub mod calendar;

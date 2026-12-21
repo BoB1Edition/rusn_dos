@@ -1,4 +1,4 @@
-// Ver: 1 File: ./crate/x86/src/instructions/stack.rs
+// Ver: 2 File: ./crate/x86/src/instructions/stack.rs
 use crate::cpu::X86Cpu;
 use crate::modrm::ModRm;
 use bus::Machine;
@@ -57,7 +57,7 @@ pub fn push_ss(cpu: &mut X86Cpu, machine: &mut dyn Machine) {
 pub fn pop_ss(cpu: &mut X86Cpu, machine: &mut dyn Machine) {
     let v = pop16(cpu, machine);
     cpu.registers.set_ss(v);
-    cpu.inhibit_interrupts = true;
+    cpu.arm_interrupt_shadow();
 }
 
 pub fn push_ds(cpu: &mut X86Cpu, machine: &mut dyn Machine) {

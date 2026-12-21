@@ -1,3 +1,5 @@
+// Ver: 1 File: ./crate/bus/src/peripherals/video/types.rs
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum VideoMode {
     Text80x25,
@@ -64,6 +66,7 @@ impl VbeMode {
         w * (self.bpp() as usize / 8)
     }
     pub fn is_direct_color(&self) -> bool {
-        matches!(self, Self::Mode112_640x480x24bit)
+        let result = matches!(self, Self::Mode112_640x480x24bit);
+        result
     }
 }

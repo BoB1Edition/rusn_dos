@@ -28,20 +28,28 @@ cargo build -p bus
 ## Тестирование
 
 ```bash
-# Все тесты
-cargo test
+# Все тесты (451 passed / 0 failed; +5 ignored WRONG-BEHAVIOR в x86).
+# ВАЖНО: cargo test в корне запускает только бинарник rusn_dos;
+# для полного прогона workspace используйте --workspace.
+cargo test --workspace
 
-# Только x86 CPU
+# Только x86 CPU (RUST_MIN_STACK не нужен — обвязка tests/common/mod.rs)
 cargo test -p x86
 
-# Только DOS
+# Только DOS (loader/path/find/lfn/int21/open_search)
 cargo test -p dos
 
+# Конфигурация (TOML/JSON, ошибки, environment-ключи)
+cargo test -p emu_config
+
+# Диагностика
+cargo test -p emu_diag
+
 # С логами
-RUST_LOG=debug cargo test
+RUST_LOG=debug cargo test --workspace
 
 # Линтер
-cargo clippy
+cargo clippy --workspace
 
 # Форматирование
 cargo fmt
@@ -62,8 +70,9 @@ RUST_LOG=debug cargo run Run test/simple.com
 # С указанием рабочей директории (DOS-вид, например для -w c:\\xcom)
 cargo run Run test/prog.exe -w c:\\xcom
 
-# С альтернативным конфигом
+# С альтернативным конфигом (TOML или JSON — формат по содержимому)
 cargo run Run test/prog.exe -c myconfig.toml
+cargo run Run test/prog.exe -c myconfig.json
 
 # Без опроса stdin как клавиатуры
 cargo run Run test/simple.com --no-stdin-keys
@@ -82,43 +91,57 @@ Usage: rusn_dos [OPTIONS] <COMMAND>
 
 Commands:
   Run   Запуск DOS-программы
-  Win   Запуск в оконном режиме (заглушка, не реализована)
+  Win   Запуск в оконном режиме (пустой цикл событий; реализован)
 
 Options:
-  -c, --config <FILE>        Путь к config.toml [default: config.toml]
+  -c, --config <FILE>        Путь к конфигу (TOML или JSON, формат по содержимому).
+                             Опционален: без него читается config.toml, при отсутствии — дефолты
       --no-log               Отключить трассировку опкодов
       --graphics             Включить графическое окно
       --no-stdin-keys        Не читать stdin как клавиши (headless)
-      --mount <L=path[:ro]>  Монтирование диска (объявлено, не обрабатывается)
+      --mount <X=PATH[,ro|rw]>  Монтирование диска: добавить/перезаписать диск из CLI
       --max-call-depth <N>   Лимит глубины CALL в батчах [default: 20]
+      --log-format <FMT>     Формат трассы (default|fixed|dosbox|json)
+      --stop-format <FMT>    Формат отчёта об остановке (text|json)
 
 Run usage: rusn_dos Run <PROGRAM> [-s <DIR>] [-w <DIR>] [OPTIONS] [-- <args>...]
   -s, --startdir <DIR>   Поиск программы [default: ./]
   -w, --workdir <DIR>    DOS-рабочая директория [default: ./]
+                         (явный диск: d:\ или d:\dir — переключает ТЕКУЩИЙ диск, Б272)
 
 Win usage: rusn_dos Win [-w <DIR>] [OPTIONS]
 ```
 
 Примечания:
-- `run_window()` (`Commands::Win` и запуск без подкоманды) — заглушка, возвращает `Ok(())` (паника `todo!` убрана). Реализация — отдельная задача (см. ERRORS.md #5).
-- `--mount` объявлен, но не используется (см. ERRORS.md #20).
+- `run_window()` (`Commands::Win` и запуск без подкоманды) — реализован (окно + pump_events).
+- `--mount X=PATH[,ro|rw]` обрабатывается через `App::upsert_mount()`; `R=` трактуется
+  как явное разрешение зарезервированной буквы R: (`mount_system`).
+- Конфиг: формат определяется содержимым — файл, начинающийся с `{`, разбирается как JSON,
+  иначе как TOML (Б99). Явно указанный отсутствующий/битый `-c FILE` — фатальная ошибка (exit code 1,
+  Q143=B, Б102). Подробности — `docs/config.md`.
 
 Коды выхода (src/main.rs):
 - `0` — успешное завершение программы
 - `1` — ошибка эмулятора (CLI, конфиг, путей, валидации `--max-call-depth`)
+- `70` — фатальная остановка эмулятора (`emu_diag::EXIT_EMULATOR_STOP`)
 - `<код программы>` — код выхода DOS-программы (после `run_main()` вызывается `process::exit`)
 - `101` — паника Rust
 
-## Конфигурация (config.toml)
+## Конфигурация (config.toml / config.json)
+
+Конфиг может быть в TOML или JSON — формат определяется содержимым (файл, начинающийся с `{`, —
+JSON), см. `docs/config.md`. Ошибки разбора/отсутствия явно заданного файла — фатальны.
 
 ```toml
+config_version = 2
 title = "Biing!"          # Заголовок окна
 
-[resolution]
-width = 1024              # Ширина окна
-height = 768              # Высота окна
+[cpu]
+model = "i486dx2"         # частота модели задаёт бюджет кадра (cpu_hz/fps)
+fpu = true
 
 [machine]
+memory_kb = 15360
 a20_enable = false        # A20 gate (false = wrapping on)
 ems = false               # EMS 4.0 enable
 dpmi = false              # DPMI host enable
@@ -127,6 +150,23 @@ dpmi = false              # DPMI host enable
 [video]
 type = "vga"
 available_types = ["vga", "svga"]
+width = 1024              # Размер ИГРОВОГО окна (Q162=A)
+height = 768
+scale = 3
+
+[filesystem]
+open_search = "none"      # none|append — искать «голые» имена по PATH
+tz_offset_minutes = 0     # сдвиг TZ для DOS-дат/времени (±1440)
+attr_store = "auto"       # auto|off — sidecar fs_attr.toml
+
+[time]
+deterministic = true      # время = эпоха + такты/hz (иначе host-время)
+fps = 60                  # бюджет кадра
+#base_date = "1994-01-01" # стартовая эпоха (YYYY-MM-DD, 1980..2107)
+
+[interrupts]
+pic_master_base = 8       # фиксировано (08h); иное значение — ошибка валидации
+pic_slave_base = 112      # фиксировано (70h)
 
 [environment]
 PATH = "C:\\;C:\\TASM\\BIN"
@@ -146,6 +186,11 @@ read_only = false         # Только чтение
 letter = "Z"
 path = "/tmp/mgk/"
 read_only = true
+
+[[drivers]]
+letter = "D"
+path = "./test2"
+read_only = false
 ```
 
 ### Секция `[environment]`
@@ -167,7 +212,8 @@ read_only = true
 ```
 ├── crate/
 │   ├── bus/          # Трейты + Motherboard + PIC/PIT/VGA/Keyboard
-│   ├── x86/          # 80386+ CPU (регистры, флаги, все инструкции)
+│   ├── x86/          # 80386+ CPU (регистры, флаги, все инструкции) + x87 FPU (fpu/)
+│   ├── emu_diag/     # Диагностика: StopReport/TraceFormat/StopFormat (лист-крейт)
 │   ├── dos/          # DOS-оболочка (INT 21h, BIOS, EMS, MCB, FS, BAT, EXEC)
 │   ├── gui/          # Графическое окно (minifb)
 │   ├── emu_config/   # Типы конфигурации (Resolution, MachineConfig и др.)
@@ -179,10 +225,23 @@ read_only = true
 │   └── dreamcast/    # Sega Dreamcast (заглушка)
 ├── src/              # Точка входа (clap CLI)
 ├── docs/             # Документация
-├── test/             # Тестовые DOS-программы
+├── test/             # Тестовые DOS-программы (+ test_fpu.asm)
 ├── app/              # Монтируется как диск C:
 └── config.toml       # Пример конфигурации
 ```
+
+## Документация (docs/)
+
+- [Архитектура](docs/architecture.md)
+- [x86 Instructions](docs/x86.md) · [x87 FPU](docs/x87-fpu.md) · [Время и такты](docs/timing.md)
+- [Диагностика](docs/diagnostics.md)
+- [Трейты и шина](docs/bus.md)
+- [DOS API](docs/dos-api.md)
+- [Файловая система: пути, FindFirst, 8.3-алиасы, атрибуты](docs/filesystem.md)
+- [Конфигурация: форматы, ошибки, environment, диски, workdir](docs/config.md)
+- [Тестирование](docs/testing.md)
+- [Портирование](docs/porting.md)
+- Корневые: `AGENTS.md`, `CHANGELOG.md`, `DESIGN.md`, `ERRORS.md`, `GOALS.md`, `MEMORIES.md`, `README.md`, `SKILL.md`, `STATUS.md`, `TODO.md`, `ALFA/BETA/PREALFA.md`
 
 ## Профили сборки
 

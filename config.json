@@ -1,6 +1,119 @@
 {
-    "title": "first",
-    "main": {
-        "resolution": "640x480"
+  "config_version": 2,
+  "title": "rust_dos",
+  "drivers": [
+    {
+      "letter": "C",
+      "path": "./app",
+      "read_only": false
     }
+  ],
+  "cpu": {
+    "fpu": true,
+    "model": "i486dx2"
+  },
+  "environment": {
+    "COMSPEC": "C:\\COMMAND.COM",
+    "PATH": "C:\\;C:\\TASM\\BIN",
+    "PROMPT": "$P$G"
+  },
+  "filesystem": {
+    "append_path": [],
+    "attr_store": "auto",
+    "open_search": "none",
+    "time_source": "host",
+    "tz_offset_minutes": 0
+  },
+  "gui": {
+    "show_stop_panel": true
+  },
+  "interrupts": {
+    "locked_vectors": [],
+    "pic_master_base": 8,
+    "pic_slave_base": 112
+  },
+  "log": {
+    "level": "info",
+    "log_format": "default",
+    "stop_report": "json",
+    "trace_dir": "./logs",
+    "trace_opcodes": true
+  },
+  "machine": {
+    "a20_enable": false,
+    "disable_change_flags": [
+      "a20_enable",
+      "ems"
+    ],
+    "dpmi": false,
+    "ems": false,
+    "memory_kb": 15360,
+    "umb": false,
+    "xms": false
+  },
+  "ports": {
+    "absent": [
+      513,
+      1016,
+      760,
+      1000,
+      744,
+      888,
+      632
+    ],
+    "planned": [
+      0,
+      129,
+      112,
+      544
+    ]
+  },
+  "providers": {
+    "dpmi": "auto",
+    "ems": "auto",
+    "mouse": "auto",
+    "shell": "auto",
+    "xms": "auto"
+  },
+  "run": {
+    "args": [],
+    "max_call_depth": 20,
+    "program": "",
+    "startdir": "./",
+    "workdir": "C:\\"
+  },
+  "shell": {
+    "exe_search": [
+      "cwd",
+      "path"
+    ]
+  },
+  "sound": {
+    "available_types": [
+      "pc_speaker",
+      "sb16"
+    ],
+    "type": "pc_speaker"
+  },
+  "time": {
+    "deterministic": true,
+    "fps": 60
+  },
+  "toolchain": {
+    "dosbox_x": "/Applications/dosbox-x.app/Contents/MacOS/dosbox-x",
+    "tasm_dir": "./app/TASM/BIN"
+  },
+  "video": {
+    "available_types": [
+      "vga",
+      "svga"
+    ],
+    "fullscreen": false,
+    "height": 768,
+    "keep_aspect": true,
+    "scale": 3,
+    "type": "vga",
+    "vbe": true,
+    "width": 1024
+  }
 }

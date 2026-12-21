@@ -8,9 +8,12 @@
 
 ## INT 08h — PIT Timer (IRQ0)
 
-- `[x]` Инкремент счётчика времени (BDA 0x046C).
-- `[x]` Цепочка на INT 1Ch, если установлен пользовательский вектор.
-- `[x]` EOI (0x20 в порт 0x20).
+- `[x]` Инкремент счётчика времени (BDA 0x046C), midnight-флаг 0x0470.
+- `[x]` Цепочка на INT 1Ch, если установлен пользовательский вектор (не во время
+  парковки в ожидании клавиши — Б309).
+- `[x]` EOI мастера (0x20 в порт 0x20).
+- IRQ0 приходит по тракту такты → PIT 8254 (канал 0) → PIC → арбитраж → INT 08h
+  (см. docs/timing.md).
 
 ## INT 09h — Keyboard (IRQ1)
 
@@ -64,12 +67,13 @@
 
 | AH | Функция | Статус |
 |----|---------|--------|
-| 00h | Read system clock | `[x]` (18.2 Hz ticks от UNIX epoch) |
-| 01h | Set system clock | `[~]` (игнорируется) |
+| 00h | Read system clock | `[x]` (BDA 0x046C: тики 18.2 Гц, CX:DX; AL = midnight-флаг 0x0470, сбрасывается чтением; Q197=A) |
+| 01h | Set system clock | `[x]` (пишет CX:DX в BDA 0x046C, сброс midnight-флага) |
 
 ## INT 1Ch — User Timer Tick
 
-`[~]` Вызывается из INT 08h, если установлен пользовательский вектор.
+`[~]` Вызывается из INT 08h, если установлен пользовательский вектор (IVT[1Ch] ≠ 0xF000) —
+кроме периода парковки в ожидании клавиши (Б309, см. docs/timing.md).
 
 ## INT 20h — Program Terminate
 
@@ -90,54 +94,61 @@
 | 19h | Get current drive | `[x]` | always returns 2 (C:) |
 | 1Ah | Set DTA | `[x]` | segment:offset |
 | 25h | Set interrupt vector | `[x]` | пишет в IVT |
-| 2Ah | Get system date | `[x]` | epoch → (year, month, day) |
-| 2Ch | Get system time | `[x]` | |
+| 29h | Parse filename (FCB) | `[x]` | полный разбор диска/имени/расширения, флаги AL, `*`→`?`, SI → первый неразобранный символ (28.11.2026) |
+| 2Ah | Get system date | `[x]` | guest-часы → `calendar` (кламп 1980..2107, TZ) |
+| 2Ch | Get system time | `[x]` | guest-часы → `calendar` (сотые доли от тактов в детерминированном режиме) |
 | 30h | Get DOS version | `[x]` | returns 6.22 |
-| 33h | Break check / boot drive / DOS version | `[x]` | AL=00/01/02/05/06 |
+| 33h | Break check / boot drive / DOS version | `[x]` | AL=00 get, 01 set, 02 swap, 05 boot drive (C:), 06 версия DOS 6.22 |
 | 35h | Get interrupt vector | `[x]` | читает из IVT |
-| 38h | Get country info | `[x]` | GET (DS:DX→буфер, AX=1/USA); SET (DX=FFFF) игнорируется |
+| 38h | Get country info | `[x]` | GET (DS:DX→34-байтовый блок, AX=1/USA: date MDY, `$`, `,`, `.`, `/`, `:`, 12h); SET (DX=FFFF) игнорируется |
 | 39h | Create directory (MKDIR) | `[ ]` | CF=1/AX=1 |
 | 3Ah | Remove directory (RMDIR) | `[ ]` | CF=1/AX=1 |
 | 3Bh | Change directory (CHDIR) | `[x]` | |
 | 3Ch | Create file | `[x]` | |
-| 3Dh | Open file | `[x]` | |
+| 3Dh | Open file | `[x]` | открытие по 8.3-алиасу разрешает длинный хост-файл |
 | 3Eh | Close file | `[x]` | |
 | 3Fh | Read file/handle | `[x]` | CON: suspend/resume, disk: read |
 | 40h | Write file/handle | `[x]` | |
 | 41h | Delete file | `[x]` | |
 | 42h | Seek file | `[x]` | |
-| 43h | Get/set file attributes | `[~]` | get: OK, set: stub |
+| 43h | Get/set file attributes | `[x]` | AL=00 get (sidecar → host), AL=01 set (в sidecar `fs_attr.toml`); hidden исключается из FindFirst с attr=0 (28.11.2026) |
 | 44h | IOCTL | `[~]` | только AL=00h (get device info) |
 | 47h | Get current directory | `[x]` | возвращает путь для указанного диска |
 | 48h | Allocate memory (MCB) | `[x]` | BX=0 даёт неверный результат (ERRORS.md #13) |
 | 49h | Free memory (MCB) | `[x]` | |
-| 4Ah | Modify memory (MCB) | `[x]` | grow-Err занижен (ERRORS.md #14) |
-| 4Bh | EXEC (load and execute) | `[x]` | AL=00; снимок родителя в `ParentSnapshot` (process.rs); AL=01/03 → CF=1/AX=1 |
+| 4Ah | Modify memory (MCB) | `[x]` | grow-Err через `max_available_at` (ERRORS.md #14 — исправлен) |
+| 4Bh | EXEC (load and execute) | `[x]` | AL=00; снимок родителя в `ParentSnapshot` (process.rs); Entry-флаги ребёнка — IF=1, TF/DF сброшены; AX..BP не обнуляются (#33); AL=01/03 → CF=1/AX=1 |
 | 4Ch | Terminate with exit code | `[x]` | stopped = true |
 | 4Dh | Get child return code | `[x]` | через `child_exit_code`/`child_exit_type` |
-| 4Eh | Find First | `[x]` | 8.3 DTA заполнение, поиск по каталогам поиска |
-| 4Fh | Find Next | `[x]` | |
+| 4Eh | Find First | `[x]` | DTA-хедер (drive/шаблон/attr/search_id) + 8.3-имя (персистентный алиас) |
+| 4Fh | Find Next | `[x]` | контекст ищется по `search_id` из DTA+0x0D, а не по адресу DTA (Б262) |
 | 50h | Set PSP | `[x]` | `process_manager.current_psp` |
 | 51h | Get PSP | `[x]` | |
-| 52h | Get List of Lists | `[x]` | SYSVARS: `sysvars_segment:offset` (инициализирован `init_sysvars()`) |
-| 57h | Get/set file date-time | `[x]` | AL=00/02/04: реальные timestamps; AL=01/03/05: no-op, CF=0 |
+| 52h | Get List of Lists | `[x]` | SYSVARS: `sysvars_segment:offset` = `60:0026` (инициализирован `init_sysvars()`) |
+| 57h | Get/set file date-time | `[x]` | AL=00/02/04: реальные timestamp'ы (get write / access / create); AL=01/03/05: no-op, CF=0 |
 | 59h | Get extended error | `[ ]` | |
 | 5Ch | File locking | `[ ]` | |
 | 62h | Get PSP | `[x]` | дубликат 51h |
-| 71h | Long filename (LFN) | `[ ]` | |
+| 71h | Long filename (LFN) | `[~]` | файловый слой готов: персистентные 8.3-алиасы (`LONGFI~1.TXT`), открытие/поиск по ним; диспетчер AH=71h не подключён → CF=1/AX=1 (см. docs/filesystem.md) |
 | прочие | | `[~]` | CF=1, AX=1, halted |
 
 ### Структура DTA (FindFirst/FindNext)
 
-DTA имеет размер 43 байта (стандарт DOS):
+DTA имеет размер 43 байта + 21 байт заголовка (стандарт DOS). Заголовок заполняется при
+FindFirst/FindNext целиком (Б182, 28.11.2026):
 
 | Смещение | Размер | Поле |
 |----------|--------|------|
+| 0x00 | 1 | Диск (1-based: 1=A, 3=C) |
+| 0x01 | 11 | Шаблон поиска (FCB 8+3, space-padded, `*`→`?`) |
+| 0x0C | 1 | Атрибут поиска из CX |
+| 0x0D | 2 | `search_id` — id контекста поиска (FindNext читает его, а не адрес DTA) |
+| 0x0F | 8 | Зарезервировано (0) |
 | 0x15 | 1 | Атрибуты файла |
 | 0x16 | 2 | Время (битовое поле DOS) |
 | 0x18 | 2 | Дата (битовое поле DOS) |
 | 0x1A | 4 | Размер файла |
-| 0x1E | 11 | Имя файла (8.3, space-padded, с точкой) |
+| 0x1E | 12 | Имя файла (8.3-алиас, ASCIIZ) |
 | 0x29 | 1 | Нулевой терминатор |
 
 ### Устройства DOS
@@ -167,7 +178,11 @@ DTA имеет размер 43 байта (стандарт DOS):
 
 ## INT 23h — Ctrl+C Handler
 
-`[~]` Вызывается из AH=08h и AH=0Ah при Ctrl+C. Вектор может быть перенаправлен программой через INT 21h/AH=25h. Если обработчик не установлен — программа продолжается.
+`[~]` Вызывается из AH=08h и AH=0Ah при Ctrl+C. Вектор может быть перенаправлен через INT 21h/AH=25h. Если не установлен — программа продолжается.
+
+## INT 33h — Mouse
+
+`[ ]` **НЕ реализован.** Обработчика для вектора 33h нет в `interrupts/mod.rs` — вызов INT 33h завершится остановкой `StopReport::Interrupt`. Обратите внимание: функции «break check / boot drive / версия DOS» — это **INT 21h/AH=33h**, а не INT 33h.
 
 ## INT 2Fh — Multiplex Interrupt
 

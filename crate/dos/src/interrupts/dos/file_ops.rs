@@ -1,4 +1,4 @@
-// Ver: 1 File: ./crate/dos/src/interrupts/dos/file_ops.rs
+// Ver: 5 File: ./crate/dos/src/interrupts/dos/file_ops.rs
 use crate::filesystem::DeviceKind;
 use crate::interrupts::bios::tty_write;
 use crate::system::DosSystem;
@@ -103,6 +103,14 @@ pub fn write_file(sys: &mut DosSystem) {
         buffer[i] = sys.read_u8(buffer_seg, buffer_off.wrapping_add(i as u16));
     }
 
+    if sys.filesystem.device_of(handle) == Some(DeviceKind::Con) {
+        for &b in &buffer {
+            tty_write(sys, b);
+        }
+        sys.cpu.registers.set_ax(buffer.len() as u16);
+        set_carry_flag(sys, false);
+        return;
+    }
     match sys.filesystem.write_file(handle, &buffer) {
         Ok(bytes_written) => {
             set_carry_flag(sys, false);
@@ -193,9 +201,9 @@ pub fn file_attributes(sys: &mut DosSystem) {
     }
 
     match al {
-        0x00 => match sys.filesystem.resolve_path(&filename) {
-            Ok(path) if path.exists() => {
-                sys.cpu.registers.set_cx(0x20);
+        0x00 => match sys.filesystem.path_attributes(&filename) {
+            Ok(a) => {
+                sys.cpu.registers.set_cx(a as u16);
                 set_carry_flag(sys, false);
             }
             _ => {
@@ -203,15 +211,17 @@ pub fn file_attributes(sys: &mut DosSystem) {
                 sys.cpu.registers.set_ax(2);
             }
         },
-        0x01 => match sys.filesystem.resolve_path(&filename) {
-            Ok(path) if path.exists() => {
-                set_carry_flag(sys, false);
+        0x01 => {
+            let bits = sys.cpu.registers.cl();
+            match sys.filesystem.set_path_attributes(&filename, bits) {
+                Ok(()) => set_carry_flag(sys, false),
+                Err(e) => {
+                    log::error!("Set attributes failed: {}", e);
+                    set_carry_flag(sys, true);
+                    sys.cpu.registers.set_ax(2);
+                }
             }
-            _ => {
-                set_carry_flag(sys, true);
-                sys.cpu.registers.set_ax(2);
-            }
-        },
+        }
         _ => {
             set_carry_flag(sys, true);
             sys.cpu.registers.set_ax(1);
@@ -243,7 +253,7 @@ pub fn file_date_time(sys: &mut DosSystem) {
                 path.as_ref()
                     .and_then(|p| std::fs::metadata(p).ok())
                     .and_then(|md| md.modified().ok())
-                    .map(crate::filesystem::system_time_to_dos_datetime)
+                    .map(|t| sys.filesystem.dos_datetime(t))
                     .unwrap_or((0, 0))
             };
             sys.cpu.registers.set_cx(time);

@@ -1,4 +1,4 @@
-// Ver: 3 File: crate/x86/src/fpu/f80.rs
+// Ver: 2 File: crate/x86/src/fpu/f80.rs
 
 use bus::Machine;
 
@@ -191,7 +191,9 @@ impl F80 {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::model;
+
+use super::*;
     use bus::Motherboard;
 
     #[test]
@@ -273,7 +275,7 @@ mod tests {
 
     #[test]
     fn test_read_write_roundtrip() {
-    let mut mem = Motherboard::new(64);
+    let mut mem = Motherboard::new(0x40000, model::CpuModel::default().cpu_hz_nz());
     let val = F80::from_parts(true, 0x4002, 0xC000_0000_0000_0000);
     val.write_to(&mut mem, 16);
     let loaded = F80::read_from(&mem, 16);
@@ -282,7 +284,7 @@ mod tests {
 
 #[test]
 fn test_one_read_write() {
-    let mut mem = Motherboard::new(64);
+    let mut mem = Motherboard::new(0x40000, model::CpuModel::default().cpu_hz_nz());
     let one = F80::one(false);
     one.write_to(&mut mem, 0);
     assert_eq!(mem.read_mem_u32(0), 0x0000_0000);

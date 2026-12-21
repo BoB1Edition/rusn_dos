@@ -1,4 +1,4 @@
-// Ver: 1 File: crate/bus/src/lib.rs
+// Ver: 2 File: crate/bus/src/lib.rs
 pub mod display;
 pub mod machine;
 pub mod memory;
@@ -15,3 +15,4 @@ pub use motherboard::Motherboard;
 pub use cpu::Cpu;
 pub use peripherals::pit::Pit;
 pub use peripherals::video::{VideoMemory, VideoMode};
+pub use peripherals::pic::{MASTER_BASE, SLAVE_BASE};
